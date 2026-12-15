@@ -2,6 +2,8 @@ import json
 from copy import deepcopy
 
 import numpy as np
+import pytest
+import yaml
 
 from drl.data_generator import generate_training_dataset
 from drl.deep_dataset import DeepRoutingDataset
@@ -72,3 +74,18 @@ def test_parallel_generation_matches_serial_generation(small_config, tmp_path):
         ):
             for key in ("dem", "rain", "h_sample", "snapshot_times"):
                 np.testing.assert_array_equal(actual[key], expected[key])
+
+
+def test_generator_writes_requested_catchment_plots(small_config, tmp_path):
+    pytest.importorskip("pysheds.grid")
+    pytest.importorskip("plotly")
+    config, config_path = small_config
+    config["dataset"].update(num_samples=1, run_catchment_delineation=True)
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    output = tmp_path / "dataset"
+    generate_training_dataset(config_path, output, workers=1)
+
+    preview = output / "png" / "sample_00000"
+    for filename in ("catchments.png", "flow_accumulation.png", "dem_3d_interactive.html"):
+        assert (preview / filename).stat().st_size > 0

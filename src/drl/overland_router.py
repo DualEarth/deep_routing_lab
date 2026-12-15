@@ -25,13 +25,20 @@ from tqdm import tqdm
 from .routing_numerics import (
     assemble_saint_venant_fluxes,
     assemble_scalar_fluxes,
+    boundary_outflow_rate,
     centered_gradient,
+    diffusion_timestep,
     divergence,
     face_slopes,
     limit_scalar_outflow,
     stable_timestep,
 )
-from .routing_physics import GRAVITY, manning_discharge, manning_friction_factor
+from .routing_physics import (
+    GRAVITY,
+    manning_diffusivity,
+    manning_discharge,
+    manning_friction_factor,
+)
 from .utils.config_loader import load_config
 
 
@@ -63,12 +70,13 @@ class BaseOverlandRouter(ABC):
         if self.boundary not in {"open", "closed"}:
             raise ValueError("boundary must be 'open' or 'closed'")
 
-        self.h_over_time: list[np.ndarray] = []
         self.reset()
 
     @abstractmethod
     def reset(self) -> None:
         """Reset the router state to a dry surface."""
+        self.h_over_time: list[np.ndarray] = []
+        self.total_boundary_outflow = 0.0  # m³ since the last reset
 
     @abstractmethod
     def step(self, rain_input: np.ndarray) -> np.ndarray:
@@ -120,22 +128,33 @@ class BaseOverlandRouter(ABC):
 class _ManningWaveRouter(BaseOverlandRouter):
     """Shared scalar-depth solver for kinematic and diffusive waves."""
 
+    diffusion_slope_floor: float | None = None
+
     @abstractmethod
     def _hydraulic_potential(self) -> np.ndarray:
         """Return the potential whose gradient drives discharge."""
 
     def reset(self) -> None:
+        super().reset()
         self.h = np.zeros_like(self.dem, dtype=np.float64)
-        self.h_over_time = []
 
-    def _face_discharges(self) -> tuple[np.ndarray, np.ndarray]:
+    def _face_discharges(self) -> tuple[np.ndarray, np.ndarray, float]:
         potential = self._hydraulic_potential()
         slope_x, slope_y = face_slopes(potential, self.dx)
         upstream_x = np.where(slope_x <= 0.0, self.h[:, :-1], self.h[:, 1:])
         upstream_y = np.where(slope_y <= 0.0, self.h[:-1, :], self.h[1:, :])
+        slope_floor = self.diffusion_slope_floor
+        if slope_floor is not None:
+            diffusivity_x = manning_diffusivity(upstream_x, slope_x, self.n, slope_floor)
+            diffusivity_y = manning_diffusivity(upstream_y, slope_y, self.n, slope_floor)
+            max_diffusivity = max(
+                diffusivity_x.max(initial=0.0), diffusivity_y.max(initial=0.0)
+            )
+            return -diffusivity_x * slope_x, -diffusivity_y * slope_y, float(max_diffusivity)
         return (
             manning_discharge(upstream_x, slope_x, self.n),
             manning_discharge(upstream_y, slope_y, self.n),
+            0.0,
         )
 
     def step(self, rain_input: np.ndarray) -> np.ndarray:
@@ -144,7 +163,7 @@ class _ManningWaveRouter(BaseOverlandRouter):
         substeps = 0
 
         while remaining > 1.0e-12:
-            qx_internal, qy_internal = self._face_discharges()
+            qx_internal, qy_internal, max_diffusivity = self._face_discharges()
             qx, qy = assemble_scalar_fluxes(
                 qx_internal,
                 qy_internal,
@@ -165,6 +184,7 @@ class _ManningWaveRouter(BaseOverlandRouter):
                 self.cfl,
                 remaining,
             )
+            dt_sub = diffusion_timestep(self.dx, max_diffusivity, self.cfl, dt_sub)
             qx, qy = limit_scalar_outflow(
                 qx,
                 qy,
@@ -174,6 +194,10 @@ class _ManningWaveRouter(BaseOverlandRouter):
                 self.dx,
             )
             self.h += dt_sub * (rain - divergence(qx, qy, self.dx))
+            if self.boundary == "open":
+                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
+                    qx, qy, self.dx
+                )
             self.h = np.maximum(self.h, 0.0)
             remaining -= dt_sub
             substeps += 1
@@ -197,6 +221,8 @@ class DiffusiveWaveRouter(_ManningWaveRouter):
     """Manning router driven by the evolving water-surface slope."""
 
     name = "diffusive"
+    # Use a linear flux response below this dimensionless water-surface slope.
+    diffusion_slope_floor = 1.0e-4
 
     def _hydraulic_potential(self) -> np.ndarray:
         return self.dem + self.h
@@ -208,9 +234,9 @@ class ShallowWaterRouter(BaseOverlandRouter):
     name = "shallow-water"
 
     def reset(self) -> None:
+        super().reset()
         self.state = np.zeros((3, *self.dem.shape), dtype=np.float64)
         self.h = self.state[0]
-        self.h_over_time = []
 
     def _max_signal_speed(self) -> float:
         h, hu, hv = self.state
@@ -241,6 +267,10 @@ class ShallowWaterRouter(BaseOverlandRouter):
             )
             self.state -= dt_sub * divergence(flux_x, flux_y, self.dx)
             self.state[0] += dt_sub * rain
+            if self.boundary == "open":
+                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
+                    flux_x[0], flux_y[0], self.dx
+                )
 
             h, hu, hv = self.state
             h[:] = np.maximum(h, 0.0)
@@ -248,7 +278,7 @@ class ShallowWaterRouter(BaseOverlandRouter):
             hv -= dt_sub * self.gravity * h * bed_grad_y
 
             dry = h <= self.min_depth
-            h[dry] = 0.0
+            # Damp momentum in near-dry cells while retaining their water volume.
             hu[dry] = 0.0
             hv[dry] = 0.0
 

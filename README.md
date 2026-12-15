@@ -38,6 +38,15 @@ python validate_deep_router.py
 directory. Without it, the generator refuses to mix samples made from different
 configurations.
 
+Set `rainfall.storm_shape` to `blob` for a moving Gaussian pulse or `flat`
+for a moving band. Both shapes can enter from any of eight directions.
+
+Set `dataset.run_catchment_delineation` to `true` to add catchment boundaries,
+flow accumulation, and an interactive 3D terrain view alongside each sample's
+PNGs. Leave it off for routine training runs. The delineations trace terrain
+drainage paths to interior sinks or border outlets. Dataset generation also
+reports a water-volume balance for each routed sample, including open-edge loss.
+
 ## Three routing choices
 
 | Router | Driving information | Useful when |
@@ -65,7 +74,7 @@ models or hazard products.
 - `src/drl/routing_physics.py` contains Manning discharge, Saint-Venant fluxes,
   wave speed, and friction relationships.
 - `src/drl/routing_numerics.py` contains face construction, divergence, flux
-  limiting, boundary treatment, and CFL time-step control.
+  limiting, boundary treatment, and CFL and diffusion time-step control.
 - `src/drl/overland_router.py` combines those pieces into the three public
   routers.
 - `src/drl/dem_generator.py` and `rain_generator.py` create seeded physical

@@ -12,13 +12,23 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
-from .dem_generator import DEMSimulator
 from .dataset_provenance import DATASET_SCHEMA_VERSION, config_digest
+from .dem_generator import DEMSimulator
 from .overland_router import create_router
 from .rain_generator import RainfallSimulator
 from .utils.cloud_mask import generate_elliptical_cloud_mask
 from .utils.config_loader import load_config
+from .utils.quality_control import check_mass_balance
 from .utils.viz import save_array_as_image
+
+
+def _reference_router(config: dict) -> str:
+    dataset = config["dataset"]
+    if "router" in dataset:
+        return dataset["router"]
+    if "use_momentum_routing" in dataset:
+        return "shallow_water" if dataset["use_momentum_routing"] else "diffusive"
+    return config["routing"].get("solver", "diffusive")
 
 
 def _prepare_output(
@@ -59,9 +69,7 @@ def _prepare_output(
         "schema_version": DATASET_SCHEMA_VERSION,
         "config_sha256": expected_digest,
         "num_samples": int(config["dataset"]["num_samples"]),
-        "router": config["dataset"].get(
-            "router", config["routing"].get("solver", "diffusive")
-        ),
+        "router": _reference_router(config),
     }
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -84,11 +92,13 @@ def _generate_one_sample(task: tuple) -> int:
     dem = dem_simulator.trim_edges(dem_simulator.generate_dem()).astype(np.float32)
     rainfall = rain_simulator.generate(dem)
 
-    router_name = dataset_config.get(
-        "router", config["routing"].get("solver", "diffusive")
-    )
+    router_name = _reference_router(config)
     router = create_router(router_name, dem, config_path)
     depth_sequence = router.run(rainfall, progress=False)
+    check_mass_balance(
+        i, rainfall, depth_sequence[-1], router.total_boundary_outflow,
+        dt=router.dt, dx=router.dx,
+    )
 
     frame_count = int(dataset_config["rain_snapshots"])
     stride = int(dataset_config["snapshot_stride"])
@@ -192,11 +202,16 @@ def generate_training_dataset(
             for _ in tqdm(iterator, total=sample_count, desc="Generating samples"):
                 pass
 
+    if config["dataset"].get("run_catchment_delineation", False) and sample_count:
+        from .catchment import run_catchment_delineation
+
+        run_catchment_delineation(npz_dir, png_dir, max_files=sample_count)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/config.yaml")
-    parser.add_argument("--out-dir", default="dataset")
+    parser.add_argument("--out-dir", "--out_dir", default="dataset")
     parser.add_argument(
         "--workers",
         type=int,

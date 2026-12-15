@@ -7,7 +7,7 @@ channels:
 dependencies:
   - python>=3.10
   - pytorch
-  - numpy>=1.23,<3
+  - numpy>=1.23,<2.4
   - scipy>=1.9
   - matplotlib
   - jupyter
@@ -15,5 +15,8 @@ dependencies:
   - pyyaml
   - pillow
   - imageio
+  - plotly
   - pytest
   - pip
+  - pip:
+      - pysheds

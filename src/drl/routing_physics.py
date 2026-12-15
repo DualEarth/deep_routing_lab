@@ -33,6 +33,18 @@ def manning_discharge(
     )
 
 
+def manning_diffusivity(
+    upstream_depth: np.ndarray,
+    surface_slope: np.ndarray,
+    manning_n: float,
+    slope_floor: float,
+) -> np.ndarray:
+    """Return D [m²/s] for q = -D * slope with a bounded near-flat limit."""
+
+    slope_scale = np.sqrt(np.maximum(np.abs(surface_slope), slope_floor))
+    return upstream_depth ** (5.0 / 3.0) / (manning_n * slope_scale)
+
+
 def saint_venant_flux_x(
     state: np.ndarray,
     gravity: float = GRAVITY,

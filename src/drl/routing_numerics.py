@@ -31,6 +31,12 @@ def divergence(qx: np.ndarray, qy: np.ndarray, dx: float) -> np.ndarray:
     return (np.diff(qx, axis=-1) + np.diff(qy, axis=-2)) / dx
 
 
+def boundary_outflow_rate(qx: np.ndarray, qy: np.ndarray, dx: float) -> float:
+    """Integrate net outward unit-width discharge along the domain edge [m³/s]."""
+
+    return float(dx * (np.sum(qx[:, -1] - qx[:, 0]) + np.sum(qy[-1, :] - qy[0, :])))
+
+
 def assemble_scalar_fluxes(
     qx_internal: np.ndarray,
     qy_internal: np.ndarray,
@@ -185,3 +191,11 @@ def stable_timestep(
     if max_signal_speed <= 1.0e-12:
         return remaining
     return min(remaining, cfl * dx / max_signal_speed)
+
+
+def diffusion_timestep(dx: float, diffusivity: float, cfl: float, limit: float) -> float:
+    """Apply the explicit diffusion limit for a 2-D square grid."""
+
+    if diffusivity <= 0:
+        return limit
+    return min(limit, min(cfl, 0.25) * dx**2 / diffusivity)

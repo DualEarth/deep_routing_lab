@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import yaml
 
 from drl.overland_router import (
     DiffusiveWaveRouter,
@@ -7,6 +8,7 @@ from drl.overland_router import (
     ShallowWaterRouter,
     create_router,
 )
+from drl.utils.quality_control import check_mass_balance
 
 
 @pytest.mark.parametrize(
@@ -67,3 +69,37 @@ def test_closed_domain_accounts_for_rainfall_volume(router_type, small_config):
     depth = router.step(rain)
     expected_depth_sum = rain.sum() * config["routing"]["dt"]
     assert depth.sum() == pytest.approx(expected_depth_sum, rel=1.0e-10)
+    assert router.total_boundary_outflow == 0.0
+
+
+@pytest.mark.parametrize(
+    "router_type", [KinematicWaveRouter, DiffusiveWaveRouter, ShallowWaterRouter]
+)
+def test_open_domain_accounts_for_boundary_loss(router_type, small_config):
+    config, config_path = small_config
+    config["routing"]["boundary"] = "open"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    router = router_type(np.zeros((8, 8)), config_path)
+    rain = np.full((3, 8, 8), 1.0e-5)
+
+    depths = router.run(rain)
+    assert router.total_boundary_outflow > 0
+    assert check_mass_balance(
+        0, rain, depths[-1], router.total_boundary_outflow, dt=router.dt, dx=router.dx,
+    ) == pytest.approx(0.0, abs=1e-9)
+
+    router.run(np.zeros_like(rain))
+    assert router.total_boundary_outflow == 0.0
+
+
+def test_diffusive_wave_stays_bounded_on_near_flat_water(small_config):
+    _, config_path = small_config
+    router = DiffusiveWaveRouter(np.zeros((3, 3)), config_path)
+    router.h.fill(0.1)
+    router.h[1, 1] += 1e-3
+    initial_volume = router.h.sum() * router.dx**2
+
+    depth = router.step(np.zeros_like(router.h))
+    assert depth.min() >= 0.1
+    assert depth.max() < 0.101
+    assert depth.sum() * router.dx**2 == pytest.approx(initial_volume)

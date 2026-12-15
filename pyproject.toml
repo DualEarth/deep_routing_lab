@@ -15,8 +15,10 @@ requires-python = ">=3.10"
 dependencies = [
     "imageio>=2.31",
     "matplotlib>=3.6",
-    "numpy>=1.23,<3",
+    "numpy>=1.23,<2.4", # PySheds 0.5 uses np.in1d
     "Pillow>=9",
+    "plotly",
+    "pysheds",
     "PyYAML>=6",
     "scipy>=1.9",
     "torch>=2.0",
