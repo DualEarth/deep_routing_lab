@@ -1,83 +1,117 @@
-# src/drl/deep_dataset.py
+"""PyTorch dataset for physical routing arrays stored in compressed NPZ files."""
 
-import os
-import torch
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
 import numpy as np
-from PIL import Image
+import torch
 from torch.utils.data import Dataset
-from drl.utils.tensor_ops import pad_to_multiple
-from drl.utils.config_loader import load_config
 
-
-def load_image(path):
-    """Load an image file as a grayscale float32 numpy array normalized to [0, 1]."""
-    return np.array(Image.open(path).convert('L')).astype(np.float32) / 255.0
-
-
-def stack_rain_images(sample_dir, num_rain_frames):
-    rain_stack = []
-    for i in range(num_rain_frames):
-        rain_path = os.path.join(sample_dir, f"rain_{i:03d}.png")
-        rain_img = load_image(rain_path)
-        rain_stack.append(rain_img)
-    return np.stack(rain_stack, axis=0)  # Shape: [C, H, W]
+from .dataset_provenance import DATASET_SCHEMA_VERSION, config_digest
 
 
 class DeepRoutingDataset(Dataset):
-    def __init__(self, cfg, split='train'):
-        dataset_cfg = cfg['dataset']
-        training_cfg = cfg['training']
+    """Load, validate, and consistently scale deep-routing samples."""
 
-        self.root_dir = dataset_cfg['png_dir']
-        all_samples = sorted([d for d in os.listdir(self.root_dir) if d.startswith("sample_")])
-        n = len(all_samples)
+    def __init__(self, cfg: dict, split: str = "train"):
+        dataset_cfg = cfg["dataset"]
+        training_cfg = cfg["training"]
+        self.root_dir = Path(dataset_cfg.get("npz_dir", "dataset/npz"))
+        manifest_path = self.root_dir.parent / "manifest.json"
+        if not manifest_path.exists():
+            raise RuntimeError(
+                f"missing dataset manifest at {manifest_path}; regenerate the dataset"
+            )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("schema_version") != DATASET_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"dataset schema is {manifest.get('schema_version')!r}; "
+                f"expected {DATASET_SCHEMA_VERSION}"
+            )
+        if manifest.get("config_sha256") != config_digest(cfg):
+            raise RuntimeError(
+                "dataset configuration does not match the active configuration; "
+                "regenerate the dataset"
+            )
 
-        # Load split ratios from config
-        split_ratios = training_cfg['split_ratios']
-        train_end = int(split_ratios[0] * n)
-        val_end = train_end + int(split_ratios[1] * n)
+        all_samples = sorted(self.root_dir.glob("sample_*.npz"))
+        expected_count = int(dataset_cfg["num_samples"])
+        if len(all_samples) != expected_count:
+            raise RuntimeError(
+                f"expected {expected_count} NPZ samples in {self.root_dir}, "
+                f"found {len(all_samples)}; regenerate the dataset from one config"
+            )
 
-        if split == 'train':
-            self.samples = all_samples[:train_end]
-        elif split == 'val':
-            self.samples = all_samples[train_end:val_end]
-        elif split == 'test':
-            self.samples = all_samples[val_end:]
-        else:
-            raise ValueError(f"Unknown split: {split}")
+        split_ratios = np.asarray(training_cfg["split_ratios"], dtype=float)
+        if split_ratios.shape != (3,) or not np.isclose(split_ratios.sum(), 1.0):
+            raise ValueError("training.split_ratios must contain three values summing to 1")
 
-        self.num_rain_frames = dataset_cfg['rain_snapshots']
-        self.apply_cloud_mask = training_cfg.get('apply_cloud_mask', False)
-        self.cloud_mask_fn = None  # replace if needed
+        rng = np.random.default_rng(int(training_cfg.get("split_seed", 42)))
+        shuffled = [all_samples[i] for i in rng.permutation(len(all_samples))]
+        train_end = int(split_ratios[0] * len(shuffled))
+        val_end = train_end + int(split_ratios[1] * len(shuffled))
+        split_slices = {
+            "train": slice(0, train_end),
+            "val": slice(train_end, val_end),
+            "test": slice(val_end, None),
+        }
+        if split not in split_slices:
+            raise ValueError(f"unknown split: {split}")
+        self.sample_files = shuffled[split_slices[split]]
+        self.samples = [path.stem for path in self.sample_files]
 
-    def __len__(self):
-        return len(self.samples)
+        elevation_range = cfg["dem"].get("elevation_range", [0.0, 10.0])
+        self.dem_offset = float(elevation_range[0])
+        self.dem_scale = float(elevation_range[1]) - self.dem_offset
+        self.rain_scale = float(cfg["rainfall"]["intensity_range"][1])
+        self.depth_scale = float(dataset_cfg["depth_scale"])
+        if min(self.dem_scale, self.rain_scale, self.depth_scale) <= 0:
+            raise ValueError("DEM, rainfall, and depth scales must be positive")
+        self.num_rain_frames = int(dataset_cfg["rain_snapshots"])
 
-    def __getitem__(self, idx):
-        sample_name = self.samples[idx]
-        sample_dir = os.path.join(self.root_dir, sample_name)
+    def __len__(self) -> int:
+        return len(self.sample_files)
 
-        dem = load_image(os.path.join(sample_dir, "dem.png"))
-        assert dem.ndim == 2, f"DEM shape wrong: {dem.shape}"
-        h_sample = load_image(os.path.join(sample_dir, "h_sample.png"))
-        rain_stack = stack_rain_images(sample_dir, self.num_rain_frames)
+    def _load_sample(self, path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        with np.load(path, allow_pickle=False) as sample:
+            missing = {"dem", "rain", "h_sample"} - set(sample.files)
+            if missing:
+                raise ValueError(f"{path} is missing arrays: {sorted(missing)}")
+            dem = np.asarray(sample["dem"], dtype=np.float32)
+            rain = np.asarray(sample["rain"], dtype=np.float32)
+            depth = np.asarray(sample["h_sample"], dtype=np.float32)
 
-        if self.apply_cloud_mask and self.cloud_mask_fn is not None:
-            mask = self.cloud_mask_fn(h_sample.shape)
-            h_sample = np.where(mask == 1, 0.0, h_sample)
+        if dem.ndim != 2 or depth.shape != dem.shape:
+            raise ValueError(f"invalid DEM/depth shapes in {path}")
+        if rain.shape != (self.num_rain_frames, *dem.shape):
+            raise ValueError(
+                f"rain shape {rain.shape} in {path} does not match "
+                f"({self.num_rain_frames}, {dem.shape[0]}, {dem.shape[1]})"
+            )
+        if not all(np.isfinite(array).all() for array in (dem, rain, depth)):
+            raise ValueError(f"non-finite values in {path}")
+        if np.any(rain < 0) or np.any(depth < 0):
+            raise ValueError(f"negative rainfall or depth in {path}")
+        return dem, rain, depth
 
-        assert h_sample.ndim == 2, f"h_sample shape wrong: {h_sample.shape}"
-        assert rain_stack.ndim == 3, f"Rain stack shape wrong: {rain_stack.shape}"
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        dem, rain, depth = self._load_sample(self.sample_files[idx])
+        dem = (dem - self.dem_offset) / self.dem_scale
+        rain = rain / self.rain_scale
+        depth = depth / self.depth_scale
 
-        # load dem, h_sample, rain_stack as np arrays...
-        dem = pad_to_multiple(dem, multiple=16)
-        h_sample = pad_to_multiple(h_sample, multiple=16)
-        rain_stack = pad_to_multiple(rain_stack, multiple=16)
+        x = np.concatenate((dem[None, ...], rain), axis=0).astype(np.float32)
+        y = depth[None, ...].astype(np.float32)
+        return torch.from_numpy(x), torch.from_numpy(y)
 
-        dem = torch.from_numpy(dem).unsqueeze(0)          # [1, H, W]
-        rain = torch.from_numpy(rain_stack)               # [C, H, W]
-        h_sample = torch.from_numpy(h_sample).unsqueeze(0)  # [1, H, W]
+    def denormalize_dem(self, value):
+        """Convert normalized DEM values back to elevation units."""
 
-        x = torch.cat([dem, rain], dim=0)  # [C+1, H, W]
+        return value * self.dem_scale + self.dem_offset
 
-        return x, h_sample
+    def denormalize_depth(self, value):
+        """Convert normalized model targets back to depth units."""
+
+        return value * self.depth_scale

@@ -1,8 +1,19 @@
-# src/drl/__init__.py
+"""Public API for Deep Routing Lab."""
 
-# Make key modules importable directly from `src`
-from .dem_generator import *
-from .rain_generator import *
-from .overland_router import *
-from .data_generator import *
-from .validation import *
+from .dem_generator import DEMSimulator
+from .overland_router import (
+    DiffusiveWaveRouter,
+    KinematicWaveRouter,
+    ShallowWaterRouter,
+    create_router,
+)
+from .rain_generator import RainfallSimulator
+
+__all__ = [
+    "DEMSimulator",
+    "RainfallSimulator",
+    "KinematicWaveRouter",
+    "DiffusiveWaveRouter",
+    "ShallowWaterRouter",
+    "create_router",
+]

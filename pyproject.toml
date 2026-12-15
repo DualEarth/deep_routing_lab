@@ -11,15 +11,26 @@ authors = [
     {name = "Jonathan M. Frame", email = "jmframe@ua.edu"},
     {name = "Jackson Laney", email = "jrlaney1@crimson.ua.edu"}
     ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = [
-    "matplotlib",
-    "numpy",
+    "imageio>=2.31",
+    "matplotlib>=3.6",
+    "numpy>=1.23,<2.4", # PySheds 0.5 uses np.in1d
+    "Pillow>=9",
     "plotly",
     "pysheds",
-    "scipy",
+    "PyYAML>=6",
+    "scipy>=1.9",
+    "torch>=2.0",
+    "tqdm>=4.64",
 ]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["drl*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

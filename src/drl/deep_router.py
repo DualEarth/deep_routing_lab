@@ -23,52 +23,51 @@ class ConvBlock(nn.Module):
 class DecoderResidualBlock(nn.Module):
     def __init__(self, in_channels, skip_channels, out_channels):
         super().__init__()
-        self.upsample = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False)
         self.conv1 = nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1)
         self.conv2 = nn.Conv2d(skip_channels, out_channels, kernel_size=3, padding=1)
 
     def forward(self, x, skip):
-        x = self.upsample(x)
+        x = F.interpolate(
+            x,
+            size=skip.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
         x = F.relu(self.conv1(x))
         skip = self.conv2(skip)
-
-        # Ensure skip is cropped to match x size
-        if skip.shape[-2:] != x.shape[-2:]:
-            diff_y = skip.size(2) - x.size(2)
-            diff_x = skip.size(3) - x.size(3)
-
-            skip = skip[:, :,
-                        diff_y // 2 : skip.size(2) - (diff_y - diff_y // 2),
-                        diff_x // 2 : skip.size(3) - (diff_x - diff_x // 2)]
-
         x = F.relu(x + skip)
         return x
 
 class DeepRoutingUNet(nn.Module):
-    def __init__(self, in_channels=6, out_channels=1):
+    """Compact U-Net mapping terrain and rainfall history to water depth."""
+
+    def __init__(self, in_channels=6, out_channels=1, base_channels=16):
         super().__init__()
+        c = int(base_channels)
+        if c < 4:
+            raise ValueError("base_channels must be at least 4")
 
         # Encoder blocks
-        self.enc1 = ConvBlock(in_channels, 64)
+        self.enc1 = ConvBlock(in_channels, c)
         self.pool1 = nn.MaxPool2d(2)
-        self.enc2 = ConvBlock(64, 128)
+        self.enc2 = ConvBlock(c, 2 * c)
         self.pool2 = nn.MaxPool2d(2)
-        self.enc3 = ConvBlock(128, 256)
+        self.enc3 = ConvBlock(2 * c, 4 * c)
         self.pool3 = nn.MaxPool2d(2)
-        self.enc4 = ConvBlock(256, 512)
+        self.enc4 = ConvBlock(4 * c, 8 * c)
         self.pool4 = nn.MaxPool2d(2)
-        self.enc5 = ConvBlock(512, 1024)
+        self.enc5 = ConvBlock(8 * c, 16 * c)
 
         # Center conv to simulate bottleneck projection
-        self.center = nn.Conv2d(1024, 1024, kernel_size=3, padding=1)
+        self.center = nn.Conv2d(16 * c, 16 * c, kernel_size=3, padding=1)
 
         # Decoder
-        self.decoder4 = DecoderResidualBlock(1024, 512, 512)
-        self.decoder3 = DecoderResidualBlock(512, 256, 256)
-        self.decoder2 = DecoderResidualBlock(256, 128, 128)
-        self.decoder1 = DecoderResidualBlock(128, 64, 64)
+        self.decoder4 = DecoderResidualBlock(16 * c, 8 * c, 8 * c)
+        self.decoder3 = DecoderResidualBlock(8 * c, 4 * c, 4 * c)
+        self.decoder2 = DecoderResidualBlock(4 * c, 2 * c, 2 * c)
+        self.decoder1 = DecoderResidualBlock(2 * c, c, c)
 
-        self.final_conv = nn.Conv2d(64, out_channels, kernel_size=1)
+        self.final_conv = nn.Conv2d(c, out_channels, kernel_size=1)
 
     def forward(self, x):
         e1 = self.enc1(x)
@@ -83,4 +82,6 @@ class DeepRoutingUNet(nn.Module):
         x = self.decoder2(x, e2)
         x = self.decoder1(x, e1)
 
-        return self.final_conv(x)
+        # Water depth is non-negative. ReLU keeps that physical constraint
+        # visible in the architecture rather than hiding it in post-processing.
+        return F.relu(self.final_conv(x))

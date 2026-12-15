@@ -1,158 +1,329 @@
-# src/drl/overland_router.py
+"""Fast, inspectable overland-flow routers.
+
+Three routers expose the same interface:
+
+``KinematicWaveRouter``
+    Uses terrain slope and Manning discharge. It is the fastest option.
+``DiffusiveWaveRouter``
+    Uses water-surface slope, allowing backwater and spreading effects.
+``ShallowWaterRouter``
+    Retains depth and both momentum components of the Saint-Venant equations.
+
+The implementations favor short runtimes and readable numerical methods over
+high-order accuracy. They are suitable for controlled synthetic experiments,
+not site-specific flood-hazard decisions.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from pathlib import Path
 
 import numpy as np
 from tqdm import tqdm
-from drl.utils import load_config
 
-class DiffusiveWaveRouter:
-    def __init__(self, dem, config_path):
-        """
-        Initialize the hydraulic router using parameters from config.
+from .routing_numerics import (
+    assemble_saint_venant_fluxes,
+    assemble_scalar_fluxes,
+    boundary_outflow_rate,
+    centered_gradient,
+    diffusion_timestep,
+    divergence,
+    face_slopes,
+    limit_scalar_outflow,
+    stable_timestep,
+)
+from .routing_physics import (
+    GRAVITY,
+    manning_diffusivity,
+    manning_discharge,
+    manning_friction_factor,
+)
+from .utils.config_loader import load_config
 
-        Args:
-            dem (np.ndarray): 2D elevation array [m]
-            config_path (str, optional): Path to YAML config file. If provided, overrides dx, dt, and n.
-        """
-        self.dem = dem
 
-        cfg = load_config(config_path)
-        routing_cfg = cfg["routing"]
-        self.dx = routing_cfg["dx"]
-        self.dt = routing_cfg["dt"]
-        self.n = routing_cfg["manning_n"]
+class BaseOverlandRouter(ABC):
+    """Shared configuration and time integration for overland routers."""
 
-        self.g = 9.81
+    name = "base"
 
-        self.h = np.zeros_like(dem)
+    def __init__(self, dem: np.ndarray, config_path: str | Path):
+        self.dem = np.asarray(dem, dtype=np.float64)
+        if self.dem.ndim != 2 or not np.isfinite(self.dem).all():
+            raise ValueError("dem must be a finite two-dimensional array")
+
+        config = load_config(config_path)["routing"]
+        self.dx = float(config["dx"])
+        self.dt = float(config["dt"])
+        self.n = float(config["manning_n"])
+        self.cfl = float(config.get("cfl", 0.4))
+        self.boundary = str(config.get("boundary", "open"))
+        self.drain_steps = int(config.get("drain_steps", 0))
+        self.min_depth = float(config.get("min_depth", 1.0e-7))
+        self.max_substeps = int(config.get("max_substeps", 256))
+        self.gravity = float(config.get("gravity", GRAVITY))
+
+        if self.dx <= 0 or self.dt <= 0 or self.n <= 0:
+            raise ValueError("dx, dt, and manning_n must be positive")
+        if not 0 < self.cfl <= 1:
+            raise ValueError("cfl must be in (0, 1]")
+        if self.boundary not in {"open", "closed"}:
+            raise ValueError("boundary must be 'open' or 'closed'")
+
+        self.reset()
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Reset the router state to a dry surface."""
+        self.h_over_time: list[np.ndarray] = []
+        self.total_boundary_outflow = 0.0  # m³ since the last reset
+
+    @abstractmethod
+    def step(self, rain_input: np.ndarray) -> np.ndarray:
+        """Advance by one configured model timestep."""
+
+    def _validate_rain(self, rain_input: np.ndarray) -> np.ndarray:
+        rain = np.asarray(rain_input, dtype=np.float64)
+        if rain.shape != self.dem.shape:
+            raise ValueError(
+                f"rain shape {rain.shape} does not match DEM shape {self.dem.shape}"
+            )
+        if not np.isfinite(rain).all() or np.any(rain < 0):
+            raise ValueError("rainfall must be finite and non-negative")
+        return rain
+
+    def run(
+        self,
+        rainfall_3d: np.ndarray,
+        *,
+        drain_steps: int | None = None,
+        reset: bool = True,
+        progress: bool = False,
+    ) -> np.ndarray:
+        """Route rainfall and return exactly one depth map per model timestep."""
+
+        rain = np.asarray(rainfall_3d, dtype=np.float64)
+        if rain.ndim != 3 or rain.shape[1:] != self.dem.shape:
+            raise ValueError(
+                "rainfall_3d must have shape [time, height, width] matching the DEM"
+            )
+        if reset:
+            self.reset()
+
+        extra = self.drain_steps if drain_steps is None else int(drain_steps)
+        if extra < 0:
+            raise ValueError("drain_steps must be non-negative")
+        forcing = np.concatenate(
+            (rain, np.zeros((extra, *self.dem.shape), dtype=np.float64)),
+            axis=0,
+        )
+
         self.h_over_time = []
-        self.total_boundary_outflow = 0.0
+        iterator = tqdm(forcing, desc=f"{self.name} routing", disable=not progress)
+        for rain_frame in iterator:
+            self.h_over_time.append(self.step(rain_frame).copy())
+        return np.asarray(self.h_over_time)
 
-    def step(self, rain_input):
-        R = rain_input  # [m/s] rainfall rate
 
-        # --- 1) Estimate max transport & wave speed for CFL ---
-        # safe water depth
-        h_safe = np.maximum(self.h, 1e-4)
-        # water surface
-        zsurf = self.dem + h_safe
-        # surface slopes
-        dzdx = (zsurf[:,1:] - zsurf[:,:-1]) / self.dx
-        dzdy = (zsurf[1:,:] - zsurf[:-1,:]) / self.dx
-        # clip slopes
-        dzdx = np.clip(dzdx, -10, 10)
-        dzdy = np.clip(dzdy, -10, 10)
-        # face depths
-        hfx = np.minimum(h_safe[:,1:], h_safe[:,:-1])
-        hfy = np.minimum(h_safe[1:,:], h_safe[:-1,:])
-        # approximate velocities u = q/h, q = -h^(5/3) * slope / n
-        qx = -(1/self.n) * (hfx**(5/3)) * dzdx
-        qy = -(1/self.n) * (hfy**(5/3)) * dzdy
-        ux = np.abs(qx) / hfx
-        uy = np.abs(qy) / hfy
-        # shallow‐water wave speed
-        c = np.sqrt(self.g * h_safe)
-        # maximum signal speed
-        max_signal = np.max(ux) + np.max(uy) + np.max(c)
-        # CFL limit: dt_sub <= dx / max_signal * safety
-        safety = 0.5
-        dt_max_wave = safety * self.dx / (max_signal + 1e-6)
-        # Diffusion stability limit for explicit update: dt <= 0.5 * dx^2 / D
-        # where D ~ h^(5/3) / n for Manning-type diffusive transport.
-        D_max = float(np.max(h_safe) ** (5.0 / 3.0)) / self.n
-        dt_max_diff = 0.5 * self.dx ** 2 / (D_max + 1e-6)
-        dt_max = min(dt_max_wave, dt_max_diff)
-        # number of substeps
-        n_sub = max(1, int(np.ceil(self.dt / dt_max)))
-        dt_sub = self.dt / n_sub
+class _ManningWaveRouter(BaseOverlandRouter):
+    """Shared scalar-depth solver for kinematic and diffusive waves."""
 
-        # --- 2) Run n_sub explicit updates at dt_sub each ---
-        for _ in range(n_sub):
-            # recompute water surface
-            z = self.dem + self.h
-            H, W = self.h.shape
-            # zero‐flux arrays
-            qx = np.zeros((H, W+1))
-            qy = np.zeros((H+1, W))
+    diffusion_slope_floor: float | None = None
 
-            # compute slopes & fluxes exactly as before
-            dzdx = (z[:,1:] - z[:,:-1]) / self.dx
-            dzdy = (z[1:,:] - z[:-1,:]) / self.dx
-            dzdx = np.clip(dzdx, -10, 10)
-            dzdy = np.clip(dzdy, -10, 10)
+    @abstractmethod
+    def _hydraulic_potential(self) -> np.ndarray:
+        """Return the potential whose gradient drives discharge."""
 
-            hfx = np.minimum(self.h[:,1:], self.h[:,:-1])
-            hfy = np.minimum(self.h[1:,:], self.h[:-1,:])
-            hfx = np.clip(hfx, 0, 10)
-            hfy = np.clip(hfy, 0, 10)
+    def reset(self) -> None:
+        super().reset()
+        self.h = np.zeros_like(self.dem, dtype=np.float64)
 
-            qface_x = -(1/self.n) * (hfx**(5/3)) * dzdx
-            qface_y = -(1/self.n) * (hfy**(5/3)) * dzdy
-            # Keep signed flux so flow can move in either direction based on slope sign.
-            qx[:,1:-1] = qface_x
-            qy[1:-1,:] = qface_y
+    def _face_discharges(self) -> tuple[np.ndarray, np.ndarray, float]:
+        potential = self._hydraulic_potential()
+        slope_x, slope_y = face_slopes(potential, self.dx)
+        upstream_x = np.where(slope_x <= 0.0, self.h[:, :-1], self.h[:, 1:])
+        upstream_y = np.where(slope_y <= 0.0, self.h[:-1, :], self.h[1:, :])
+        slope_floor = self.diffusion_slope_floor
+        if slope_floor is not None:
+            diffusivity_x = manning_diffusivity(upstream_x, slope_x, self.n, slope_floor)
+            diffusivity_y = manning_diffusivity(upstream_y, slope_y, self.n, slope_floor)
+            max_diffusivity = max(
+                diffusivity_x.max(initial=0.0), diffusivity_y.max(initial=0.0)
+            )
+            return -diffusivity_x * slope_x, -diffusivity_y * slope_y, float(max_diffusivity)
+        return (
+            manning_discharge(upstream_x, slope_x, self.n),
+            manning_discharge(upstream_y, slope_y, self.n),
+            0.0,
+        )
 
-            # Open boundaries: allow outflow only, prevent inflow.
-            qx[:, 0] = np.minimum(qx[:, 1], 0.0)
-            qx[:, -1] = np.maximum(qx[:, -2], 0.0)
-            qy[0, :] = np.minimum(qy[1, :], 0.0)
-            qy[-1, :] = np.maximum(qy[-2, :], 0.0)
+    def step(self, rain_input: np.ndarray) -> np.ndarray:
+        rain = self._validate_rain(rain_input)
+        remaining = self.dt
+        substeps = 0
 
-            # Cumulative open-boundary outflow for mass-balance diagnostics.
-            boundary_outflow_rate = (
-                np.sum(np.maximum(-qx[:, 0], 0.0))
-                + np.sum(np.maximum(qx[:, -1], 0.0))
-                + np.sum(np.maximum(-qy[0, :], 0.0))
-                + np.sum(np.maximum(qy[-1, :], 0.0))
-            ) * self.dx
-            self.total_boundary_outflow += float(boundary_outflow_rate * dt_sub)
+        while remaining > 1.0e-12:
+            qx_internal, qy_internal, max_diffusivity = self._face_discharges()
+            qx, qy = assemble_scalar_fluxes(
+                qx_internal,
+                qy_internal,
+                self.h,
+                boundary=self.boundary,
+                gravity=self.gravity,
+            )
 
-            # divergence
-            dqx = (qx[:,1:] - qx[:,:-1]) / self.dx
-            dqy = (qy[1:,:] - qy[:-1,:]) / self.dx
-            div_q = dqx + dqy
-
-            # update depth
-            dh_dt = R - div_q
-            self.h += dt_sub * dh_dt
-            self.h = np.nan_to_num(self.h, nan=0.0, posinf=0.0, neginf=0.0)
+            max_depth = max(float(np.max(self.h)), self.min_depth)
+            max_flux_speed = max(
+                float(np.max(np.abs(qx))) / max_depth,
+                float(np.max(np.abs(qy))) / max_depth,
+            )
+            gravity_speed = float(np.sqrt(self.gravity * np.max(self.h)))
+            dt_sub = stable_timestep(
+                self.dx,
+                max_flux_speed + gravity_speed,
+                self.cfl,
+                remaining,
+            )
+            dt_sub = diffusion_timestep(self.dx, max_diffusivity, self.cfl, dt_sub)
+            qx, qy = limit_scalar_outflow(
+                qx,
+                qy,
+                self.h,
+                rain,
+                dt_sub,
+                self.dx,
+            )
+            self.h += dt_sub * (rain - divergence(qx, qy, self.dx))
+            if self.boundary == "open":
+                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
+                    qx, qy, self.dx
+                )
             self.h = np.maximum(self.h, 0.0)
+            remaining -= dt_sub
+            substeps += 1
+            if substeps > self.max_substeps:
+                raise RuntimeError(
+                    "routing exceeded max_substeps; reduce dt or increase dx"
+                )
+        return self.h
 
-        # --- 3) record only once per original dt ---
-        self.h_over_time.append(self.h.copy())
 
-        if np.any(np.isnan(self.h)) or np.any(np.isinf(self.h)):
-            print("⚠️ NaNs or Infs detected in h at timestep.")
+class KinematicWaveRouter(_ManningWaveRouter):
+    """Fast router driven by fixed terrain slope."""
 
-    def run(self, rainfall_3d):
-        """
-        Run the routing model for a full rainfall time series, extended to allow draining.
+    name = "kinematic"
 
-        Args:
-            rainfall_3d (np.ndarray): Rainfall [time, H, W]
+    def _hydraulic_potential(self) -> np.ndarray:
+        return self.dem
 
-        Returns:
-            List[np.ndarray]: List of water depth fields over time (saved every `save_every` steps)
-        """
-        self.h_over_time = []
-        self.total_boundary_outflow = 0.0
 
-        T_rain, H, W = rainfall_3d.shape
-        T_total = T_rain * 2
-        T_extra = T_total - T_rain
+class DiffusiveWaveRouter(_ManningWaveRouter):
+    """Manning router driven by the evolving water-surface slope."""
 
-        rain_extended = np.concatenate([
-            rainfall_3d,
-            np.zeros((T_extra, H, W), dtype=rainfall_3d.dtype)
-        ])
+    name = "diffusive"
+    # Use a linear flux response below this dimensionless water-surface slope.
+    diffusion_slope_floor = 1.0e-4
 
-        for t in tqdm(range(T_total), desc="Diffusive Routing"):
-            self.step(rain_extended[t])
-            self.h_over_time.append(self.h.copy())
+    def _hydraulic_potential(self) -> np.ndarray:
+        return self.dem + self.h
 
-        return self.h_over_time
 
-    def reset(self):
-        """Reset water depth and history."""
-        self.h = np.zeros_like(self.dem)
-        self.h_over_time = []
-        self.total_boundary_outflow = 0.0
+class ShallowWaterRouter(BaseOverlandRouter):
+    """First-order finite-volume solver for the 2-D Saint-Venant equations."""
+
+    name = "shallow-water"
+
+    def reset(self) -> None:
+        super().reset()
+        self.state = np.zeros((3, *self.dem.shape), dtype=np.float64)
+        self.h = self.state[0]
+
+    def _max_signal_speed(self) -> float:
+        h, hu, hv = self.state
+        wet = h > self.min_depth
+        u = np.divide(hu, h, out=np.zeros_like(h), where=wet)
+        v = np.divide(hv, h, out=np.zeros_like(h), where=wet)
+        c = np.sqrt(self.gravity * np.maximum(h, 0.0))
+        return float(np.max(np.abs(u) + np.abs(v) + 2.0 * c))
+
+    def step(self, rain_input: np.ndarray) -> np.ndarray:
+        rain = self._validate_rain(rain_input)
+        remaining = self.dt
+        substeps = 0
+        bed_grad_x, bed_grad_y = centered_gradient(self.dem, self.dx)
+
+        while remaining > 1.0e-12:
+            dt_sub = stable_timestep(
+                self.dx,
+                self._max_signal_speed(),
+                self.cfl,
+                remaining,
+            )
+            flux_x, flux_y = assemble_saint_venant_fluxes(
+                self.state,
+                boundary=self.boundary,
+                gravity=self.gravity,
+                min_depth=self.min_depth,
+            )
+            self.state -= dt_sub * divergence(flux_x, flux_y, self.dx)
+            self.state[0] += dt_sub * rain
+            if self.boundary == "open":
+                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
+                    flux_x[0], flux_y[0], self.dx
+                )
+
+            h, hu, hv = self.state
+            h[:] = np.maximum(h, 0.0)
+            hu -= dt_sub * self.gravity * h * bed_grad_x
+            hv -= dt_sub * self.gravity * h * bed_grad_y
+
+            dry = h <= self.min_depth
+            # Damp momentum in near-dry cells while retaining their water volume.
+            hu[dry] = 0.0
+            hv[dry] = 0.0
+
+            damping = 1.0 + dt_sub * manning_friction_factor(
+                h,
+                hu,
+                hv,
+                self.n,
+                gravity=self.gravity,
+                min_depth=self.min_depth,
+            )
+            hu /= damping
+            hv /= damping
+
+            if not np.isfinite(self.state).all():
+                raise FloatingPointError("non-finite Saint-Venant state")
+
+            remaining -= dt_sub
+            substeps += 1
+            if substeps > self.max_substeps:
+                raise RuntimeError(
+                    "routing exceeded max_substeps; reduce dt or increase dx"
+                )
+        return self.h
+
+
+def create_router(
+    router_name: str,
+    dem: np.ndarray,
+    config_path: str | Path,
+) -> BaseOverlandRouter:
+    """Construct a router by its concise configuration name."""
+
+    normalized = router_name.lower().replace("_", "-")
+    router_types = {
+        "kinematic": KinematicWaveRouter,
+        "simple": KinematicWaveRouter,
+        "diffusive": DiffusiveWaveRouter,
+        "shallow-water": ShallowWaterRouter,
+        "saint-venant": ShallowWaterRouter,
+        "momentum": ShallowWaterRouter,
+    }
+    try:
+        router_type = router_types[normalized]
+    except KeyError as exc:
+        choices = ", ".join(sorted(router_types))
+        raise ValueError(f"unknown router '{router_name}'; choose from {choices}") from exc
+    return router_type(dem, config_path)

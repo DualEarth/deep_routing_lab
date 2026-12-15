@@ -4,7 +4,12 @@
 
 ***
 
-This directory includes code and an example for training a convolutional Neural Network (CNN). It contains python files defining the CNN model and its configuration, and data specifications. A Jupyter Notebook is included which trains the model, and visualizes data into images. The goal of this neural network to be able to be find patterns in inputted pixel images that can be built upon later. 
+This directory contains a small convolutional neural network (CNN), a synthetic
+data generator, and notebooks that train and inspect the model. The explicit
+system multiplies two input fields element by element. The CNN asks the same
+computational-reduction question as the main lab in its simplest form: can a
+short learned mapping reproduce the output of a known rule on a bounded input
+distribution?
 
 ## Components
 
@@ -20,7 +25,8 @@ A customizable CNN for processing and combining two image inputs, ideal for regr
 * Dual input paths with shared convolutional layers.
 * Configurable parameters: image_size, hidden_size, kernel_size.
 * Fully connected layers for feature aggregation and prediction.
-* Optional verbose mode for debugging.
+* The fully connected input size is derived from the configured image and
+  kernel sizes rather than hard-coded for one shape.
 
 
 #### **config.py**
@@ -70,9 +76,10 @@ To run, install dependencies (pip install torch numpy matplotlib) and execute th
 ## Problems
 
 ***
-* A fair  amount of the values (such as image_size) are hardcoded and would require scaling for larger inputs. 
-* The neural network only contains 2 convolutional layers which may require scaling for more advanced tasks. 
-* Inefficient nested loops for data generation especially for larger datasets and image sizes.
+* This remains a deliberately small two-convolution model, not a general image
+  architecture.
+* Changing the image or kernel size must still leave room for two valid
+  convolutions and one pooling operation.
 
 ## Future Development
 

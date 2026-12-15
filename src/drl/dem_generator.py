@@ -1,72 +1,75 @@
 # src/drl/dem_generator.py
 
+from __future__ import annotations
+
+from pathlib import Path
+
 import numpy as np
 import scipy.ndimage
-from drl.utils import load_config
+
+from .utils.config_loader import load_config
+
 
 class DEMSimulator:
-    def __init__(self, config_path):
-        """
-        Initialize the DEM simulator with parameters for DEM generation, smoothing, and river carving.
-        
-        Args:
-        num_dems (int): Number of DEMs to generate.
-        size (int): Dimension of the DEMs (n x n).
-        hilliness_range (tuple): Range of hilliness factors (min, max).
-        total_iterations (int): Total number of iterations (smoothing + river carving).
-        river_freq (int): Frequency of river carving steps (every 'river_freq' iterations).
-        """
+    """Generate compact synthetic terrains with smooth relief and channels."""
+
+    def __init__(self, config_path: str | Path, seed: int | None = None):
+        """Load terrain parameters and initialize a local random generator."""
         cfg = load_config(config_path)
         self.config = cfg["dem"]
-        print(self.config)
         self.num_dems = self.config["num_dems"]
         self.size = self.config["size"]
         self.hilliness_range = tuple(self.config["hilliness_range"])
+        self.elevation_range = tuple(self.config.get("elevation_range", [0.0, 10.0]))
         self.total_iterations = self.config["total_iterations"]
         self.river_freq = self.config["river_freq"]
         self.trim_width = self.config["trim_width"]
 
         self.default_smoothing_strength = self.config["default_smoothing_strength"]
         self.light_smoothing_strength = self.config["light_smoothing_strength"]
-        self.river_step_range = tuple(self.config["river_step_range"])
-        self.river_slope_ratio_range = tuple(self.config["river_slope_ratio_range"])
         self.river_max_steps = self.config["river_max_steps"]
+        self.river_carve_depth = float(self.config.get("river_carve_depth", 0.15))
+        self.rng = np.random.default_rng(seed)
 
-        self.dems = [] 
+        self.dems = []
 
     def generate_dem(self):
         """
         Generates an evolving DEM by introducing spatially continuous elevation changes over time,
         with a probability-based choice of smoothing, light smoothing, or river carving.
         """
-        hilliness = np.random.uniform(*self.hilliness_range)
+        hilliness = self.rng.uniform(*self.hilliness_range)
 
         # Step 1: Create a low-frequency noise map for smooth elevation variation
-        base_noise = np.random.normal(0, hilliness, (self.size // 4, self.size // 4))
-        base_noise = scipy.ndimage.zoom(base_noise, 4, order=3)  # Upscale to match DEM size smoothly
+        coarse_size = max(2, int(np.ceil(self.size / 4)))
+        base_noise = self.rng.normal(0, hilliness, (coarse_size, coarse_size))
+        zoom = self.size / coarse_size
+        base_noise = scipy.ndimage.zoom(base_noise, zoom, order=3)
+        base_noise = base_noise[: self.size, : self.size]
 
-        # Normalize to 0-100 range
-        dem = (base_noise - base_noise.min()) / (base_noise.max() - base_noise.min()) * 100
+        # Normalize into the configured physical elevation range.
+        zmin, zmax = self.elevation_range
+        noise_range = max(float(np.ptp(base_noise)), np.finfo(float).eps)
+        dem = (base_noise - base_noise.min()) / noise_range
+        dem = zmin + dem * (zmax - zmin)
 
         # Step 2: Iteratively evolve the terrain with gradual changes
-        for _ in range(self.total_iterations):
+        for iteration in range(self.total_iterations):
             # Generate a low-frequency noise map to modify the existing terrain
-            noise = np.random.normal(0, hilliness, (self.size, self.size))
+            noise = self.rng.normal(0, hilliness, (self.size, self.size))
             noise = scipy.ndimage.gaussian_filter(noise, sigma=hilliness / 2)  # Smooth noise for continuity
-            dem += noise * 0.2  # Small perturbations to evolve the terrain
+            dem += noise * 0.01 * (zmax - zmin)
 
             # Clip elevations to stay within a reasonable range
-            dem = np.clip(dem, 0, 100)
+            dem = np.clip(dem, zmin, zmax)
 
             # Step 3: Randomly apply terrain adjustments
-            action = np.random.choice(["smooth", "river", "light_smooth"], p=[0.5, 0.25, 0.25])
-
-            if action == "smooth":
-                self.smooth_dem(dem)  # Strong smoothing
-            elif action == "light_smooth":
-                self.smooth_dem(dem, strength=0.5)  # Light smoothing for subtle refinement
+            if self.river_freq > 0 and (iteration + 1) % self.river_freq == 0:
+                self.carve_river(dem)
+            elif self.rng.random() < 0.65:
+                self.smooth_dem(dem, self.default_smoothing_strength)
             else:
-                self.carve_river(dem)  # River carving for natural erosion
+                self.smooth_dem(dem, self.light_smoothing_strength)
 
         return dem
 
@@ -74,8 +77,10 @@ class DEMSimulator:
         """
         Trims the outer edges of the DEM to eliminate edge artifacts.
         """
-        tw = self.trim_width  # Subtract 5 from each side
-        return dem[tw:-tw, tw:-tw]  # Skip the first and last 5 rows and columns
+        tw = int(self.trim_width)
+        if tw < 0 or 2 * tw >= min(dem.shape):
+            raise ValueError("trim_width must leave at least one interior cell")
+        return dem.copy() if tw == 0 else dem[tw:-tw, tw:-tw]
 
     def smooth_dem(self, dem, strength=1.0):
         """
@@ -83,51 +88,52 @@ class DEMSimulator:
         The 'strength' parameter controls how much smoothing is applied.
         A strength of 1.0 applies full smoothing, while lower values retain some roughness.
         """
-        num_cells_to_smooth = (self.size * self.size) // 2
-        
-        for _ in range(num_cells_to_smooth):
-            i = np.random.randint(1, self.size-1)
-            j = np.random.randint(1, self.size-1)
-            neighborhood = dem[i-1:i+2, j-1:j+2]
-            dem[i, j] = (1 - strength) * dem[i, j] + strength * np.mean(neighborhood)  # Partial smoothing
+        strength = float(np.clip(strength, 0.0, 1.0))
+        smoothed = scipy.ndimage.gaussian_filter(dem, sigma=1.0, mode="reflect")
+        dem[:] = (1.0 - strength) * dem + strength * smoothed
 
     def carve_river(self, dem):
         """
         Carves a river path from a randomly chosen edge point across the DEM according to a random slope.
         """
-        # Start at a random edge of the DEM
-        if np.random.rand() > 0.5:
-            # Start from top/bottom edge
-            i = np.random.choice([0, self.size-1])
-            j = np.random.randint(self.size)
-        else:
-            # Start from left/right edge
-            i = np.random.randint(self.size)
-            j = np.random.choice([0, self.size-1])
-        
-        # Set the initial river cell to a low value
-        dem[i, j] = np.min(dem)
-        
-        # Define the slope of the river
-        vertical_step = np.random.choice(range(*self.river_step_range))  # Move up (-1) or down (1)
-        horizontal_step = np.random.choice(range(*self.river_step_range))  # Move left (-1) or right (1)
-        slope_ratio = np.random.randint(*self.river_slope_ratio_range)  # Choose how many horizontal steps per vertical step
-        steps = np.random.randint(0, self.river_max_steps)
+        edge_cells = np.concatenate(
+            (
+                np.column_stack((np.zeros(self.size, dtype=int), np.arange(self.size))),
+                np.column_stack(((self.size - 1) * np.ones(self.size, dtype=int), np.arange(self.size))),
+                np.column_stack((np.arange(1, self.size - 1), np.zeros(self.size - 2, dtype=int))),
+                np.column_stack((np.arange(1, self.size - 1), (self.size - 1) * np.ones(self.size - 2, dtype=int))),
+            )
+        )
+        edge_values = dem[edge_cells[:, 0], edge_cells[:, 1]]
+        high_edge = edge_cells[edge_values >= np.quantile(edge_values, 0.7)]
+        i, j = high_edge[self.rng.integers(len(high_edge))]
+        visited: set[tuple[int, int]] = set()
 
-        for _ in range(steps):
-            # Move in the chosen direction according to the slope ratio
-            for _ in range(slope_ratio):
-                if 0 <= j + horizontal_step < self.size:
-                    j += horizontal_step
-                    dem[i, j] += np.random.uniform(0, 0.02) * dem[i, j]
-                else:
-                    break  # Stop if moving out of bounds
-
-            if 0 <= i + vertical_step < self.size:
-                i += vertical_step
-                dem[i, j] += np.random.uniform(0, 0.02) * dem[i, j]
-            else:
-                break  # Stop if moving out of bounds
+        for _ in range(self.river_max_steps):
+            visited.add((int(i), int(j)))
+            dem[i, j] = max(self.elevation_range[0], dem[i, j] - self.river_carve_depth)
+            candidates: list[tuple[int, int]] = []
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    if di == 0 and dj == 0:
+                        continue
+                    ni, nj = int(i + di), int(j + dj)
+                    if (
+                        0 <= ni < self.size
+                        and 0 <= nj < self.size
+                        and (ni, nj) not in visited
+                    ):
+                        candidates.append((ni, nj))
+            if not candidates:
+                break
+            scores = np.array([dem[ni, nj] for ni, nj in candidates])
+            scores += self.rng.uniform(0.0, self.river_carve_depth, len(scores))
+            i, j = candidates[int(np.argmin(scores))]
+            if len(visited) > 2 and (i in {0, self.size - 1} or j in {0, self.size - 1}):
+                dem[i, j] = max(
+                    self.elevation_range[0], dem[i, j] - self.river_carve_depth
+                )
+                break
 
     def generate_all_dems(self):
         """

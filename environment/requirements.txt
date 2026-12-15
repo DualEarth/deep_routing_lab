@@ -1,5 +1,10 @@
-numpy
-scipy
-matplotlib
+imageio>=2.31
+matplotlib>=3.6
+numpy>=1.23,<2.4
+Pillow>=9
 plotly
 pysheds
+PyYAML>=6
+scipy>=1.9
+torch>=2.0
+tqdm>=4.64
