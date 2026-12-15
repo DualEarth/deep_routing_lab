@@ -5,21 +5,16 @@ channels:
   - defaults
 
 dependencies:
-  - python=3.10
-  - numpy>=1.19.5,<2.0
-  - scipy
-  - xarray
-  - netCDF4
+  - python>=3.10
+  - numpy>=1.23,<3
   - pytorch
   - cpuonly
-  - numpy
-  - pandas
+  - scipy>=1.9
   - matplotlib
   - jupyter
   - tqdm
-  - scikit-image
   - pyyaml
+  - pillow
+  - imageio
+  - pytest
   - pip
-  - pip:
-      - tensorboard
-      - torchviz

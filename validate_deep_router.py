@@ -25,11 +25,21 @@ def validate_deep_model(config_path='config/config.yaml',
 
     # Model setup
     in_ch = 1 + dataset_cfg['rain_snapshots']
-    model = DeepRoutingUNet(in_channels=in_ch, out_channels=1).to(device)
+    model = DeepRoutingUNet(
+        in_channels=in_ch,
+        out_channels=1,
+        base_channels=train_cfg.get('base_channels', 16),
+    ).to(device)
     model_path = os.path.join(train_cfg['model_dir'], model_filename)
-    model.load_state_dict(torch.load(model_path,
-                                     map_location=device,
-                                     weights_only=True))
+    try:
+        model.load_state_dict(torch.load(model_path,
+                                         map_location=device,
+                                         weights_only=True))
+    except RuntimeError as error:
+        raise RuntimeError(
+            "checkpoint architecture does not match the active configuration; "
+            "retrain the model before validation"
+        ) from error
     print(f"Loaded model from {model_path}")
 
     # Run validation and plotting
@@ -37,7 +47,6 @@ def validate_deep_model(config_path='config/config.yaml',
         model,
         val_loader,
         device,
-        dataset_cfg['png_dir'],
         save_dir="validation_plots"
     )
 

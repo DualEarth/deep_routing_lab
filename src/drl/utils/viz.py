@@ -13,12 +13,16 @@ def plot_comparison(y_true, y_pred, dem,
                     vmax=None,
                     alpha=0.6,
                     n_contours=20,
-                    cmap="Blues_r"):
+                    cmap="Blues"):
     """
     Plot true vs. predicted water-depth maps with DEM contours, side by side.
     """
     os.makedirs(save_dir, exist_ok=True)
-    save_path = os.path.join(save_dir, f"comparison_{index:03d}.png")
+    sample_label = str(index)
+    if isinstance(index, (int, np.integer)):
+        sample_label = f"{int(index):05d}"
+    safe_label = sample_label.replace(os.sep, "_")
+    save_path = os.path.join(save_dir, f"comparison_{safe_label}.png")
 
     # squeeze to 2D if needed
     if y_true.ndim == 3:
@@ -26,11 +30,15 @@ def plot_comparison(y_true, y_pred, dem,
     if y_pred.ndim == 3:
         y_pred = y_pred[0]
 
-    dem = pad_or_crop_array_to_match(dem, y_true.shape)
+    if dem.shape != y_true.shape or y_pred.shape != y_true.shape:
+        raise ValueError(
+            f"comparison arrays must share one shape; got true={y_true.shape}, "
+            f"predicted={y_pred.shape}, dem={dem.shape}"
+        )
 
     # auto‐compute vmax if not provided
     if vmax is None:
-        vmax = max(y_true.max(), y_pred.max())
+        vmax = max(float(y_true.max()), float(y_pred.max()), 1.0e-12)
 
     # prepare contour levels
     levels = np.linspace(dem.min(), dem.max(), n_contours)
@@ -41,20 +49,133 @@ def plot_comparison(y_true, y_pred, dem,
         ax.contour(dem, levels=levels, colors='black', linewidths=0.5, alpha=0.6)
         # water-depth overlay
         im = ax.imshow(arr, cmap=cmap, vmin=vmin, vmax=vmax, alpha=alpha)
-        ax.set_title(f"{title} sample #{index}")
+        ax.set_title(f"{title}: {sample_label}")
         ax.axis('off')
 
     # colorbar on right
     cbar_ax = fig.add_axes([0.92, 0.25, 0.015, 0.5])
-    fig.colorbar(im, cax=cbar_ax, label='Water Depth')
+    fig.colorbar(im, cax=cbar_ax, label='Water depth [m]')
 
     plt.tight_layout(rect=[0, 0, 0.9, 1])
-    plt.savefig(save_path, dpi=150)
+    plt.savefig(save_path, dpi=180)
     plt.close()
     print(f"✅ Comparison image saved to {save_path}")
 
 def save_array_as_image(arr, path, cmap='gray', vmin=None, vmax=None):
     plt.imsave(path, arr, cmap=cmap, vmin=vmin, vmax=vmax)
+
+
+def plot_model_io(
+    dem,
+    rain_stack,
+    depth,
+    snapshot_times,
+    path,
+):
+    """Plot the physical inputs and target used by one surrogate sample."""
+
+    dem = np.asarray(dem)
+    rain_stack = np.asarray(rain_stack)
+    depth = np.asarray(depth)
+    if rain_stack.ndim != 3 or rain_stack.shape[0] != 5:
+        raise ValueError("plot_model_io expects five rainfall snapshots")
+
+    fig, axes = plt.subplots(2, 4, figsize=(11.5, 5.8), constrained_layout=True)
+    panels = [
+        (axes[0, 0], dem, "Terrain elevation [m]", "terrain"),
+        (axes[0, 1], rain_stack[0], f"Rain: t={snapshot_times[0]}", "Blues"),
+        (axes[0, 2], rain_stack[1], f"Rain: t={snapshot_times[1]}", "Blues"),
+        (axes[0, 3], rain_stack[2], f"Rain: t={snapshot_times[2]}", "Blues"),
+        (axes[1, 0], rain_stack[3], f"Rain: t={snapshot_times[3]}", "Blues"),
+        (axes[1, 1], rain_stack[4], f"Rain: t={snapshot_times[4]}", "Blues"),
+        (axes[1, 2], depth, f"Depth target: t={snapshot_times[-1]}", "Blues"),
+    ]
+    rain_max = max(float(rain_stack.max()), 1.0e-12)
+    depth_max = max(float(depth.max()), 1.0e-12)
+    for ax, array, title, cmap in panels:
+        if title.startswith("Rain"):
+            vmin, vmax = 0.0, rain_max
+        elif title.startswith("Depth"):
+            vmin, vmax = 0.0, depth_max
+        else:
+            vmin, vmax = float(dem.min()), float(dem.max())
+        ax.imshow(array, cmap=cmap, vmin=vmin, vmax=vmax)
+        ax.set_title(title, fontsize=10)
+        ax.axis("off")
+
+    explanation = axes[1, 3]
+    explanation.axis("off")
+    explanation.annotate(
+        "explicit routing\nacross many steps",
+        xy=(0.5, 0.70),
+        ha="center",
+        va="center",
+        fontsize=11,
+    )
+    explanation.annotate(
+        "learned\nreduction",
+        xy=(0.5, 0.20),
+        ha="center",
+        va="center",
+        fontsize=11,
+        fontweight="bold",
+    )
+    explanation.annotate(
+        "",
+        xy=(0.5, 0.36),
+        xytext=(0.5, 0.54),
+        arrowprops={"arrowstyle": "->", "lw": 1.8},
+    )
+    fig.suptitle(
+        "Terrain and rainfall history define one routing state",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.savefig(path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_solver_comparison(dem, depth_by_solver, runtimes, path):
+    """Compare routing assumptions using one terrain and one storm."""
+
+    names = ["kinematic", "diffusive", "shallow_water"]
+    missing = set(names) - set(depth_by_solver)
+    if missing:
+        raise KeyError(f"missing solver results: {sorted(missing)}")
+    combined_depth = np.concatenate(
+        [np.ravel(depth_by_solver[name]) for name in names]
+    )
+    vmax = max(float(np.quantile(combined_depth, 0.99)), 1.0e-12)
+    levels = np.linspace(float(np.min(dem)), float(np.max(dem)), 16)
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.5), constrained_layout=True)
+    axes[0].imshow(dem, cmap="terrain")
+    axes[0].set_title("Shared terrain")
+    axes[0].axis("off")
+
+    image = None
+    labels = {
+        "kinematic": "Kinematic wave",
+        "diffusive": "Diffusive wave",
+        "shallow_water": "Saint-Venant",
+    }
+    for ax, name in zip(axes[1:], names):
+        ax.contour(dem, levels=levels, colors="black", linewidths=0.35, alpha=0.5)
+        image = ax.imshow(depth_by_solver[name], cmap="Blues", vmin=0.0, vmax=vmax)
+        ax.set_title(f"{labels[name]}\n{runtimes[name] * 1000:.0f} ms")
+        ax.axis("off")
+    fig.colorbar(
+        image,
+        ax=axes[1:],
+        shrink=0.78,
+        label="Water depth [m]",
+    )
+    fig.suptitle(
+        "One storm, three levels of physical detail",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.savefig(path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
 def save_h(h_over_time, dem, out_dir='outputs/routing', vmin=0, vmax=None, cmap="Blues", alpha=0.6, n_contours=20):
     """

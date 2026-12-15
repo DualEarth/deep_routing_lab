@@ -1,22 +1,81 @@
-# Deep Terrain Routing Lab
+# Deep Routing Lab
 
-## Overview
+Deep Routing Lab follows a storm from a moving rainfall field, across a
+synthetic terrain, to a map of surface-water depth. The same case can be routed
+with three levels of physical detail and then approximated with a compact
+convolutional surrogate.
 
-The Deep Terrain Routing Lab is aimed at developing ML tools for studying and predicting surface water flow across terrain. 
+The central experiment is a form of computational reduction: an explicit
+router reaches a water-depth state through many stable time steps, while the
+surrogate learns a shorter mapping from terrain and recent rainfall to that
+state. Both paths remain visible in the code so their assumptions can be
+compared rather than hidden.
 
-## Project Components
+## Quick start
 
-### 1. Synthetic Dataset Generation
+Python 3.10 or newer is required.
 
-This component focuses on creating synthetic datasets for training and validating our terrain routing models:
+```bash
+python -m pip install -e ".[test]"
+pytest -q
+```
 
-- **Synthetic Digital Elevation Models (DEM)**: Generate DEMs that represent realistic topographical features.
-- **Synthetic Precipitation Layers**: Simulate precipitation events driving surface water response.
+The routing notebook runs a seeded terrain and storm through all three solvers:
 
-### 2. Terrain Routing Simulation
+```bash
+jupyter notebook notebooks/generate_dem_and_rainfall.ipynb
+```
 
-Simulate water flow across the synthetic DEMs to represent hydrologic response under varying atmospheric and terrain conditions.
+To generate a new surrogate dataset, train, and validate:
 
-### 3. Deep Learning Model for Terrain Routing
+```bash
+python -m drl.data_generator --config config/config.yaml --workers 0 --clean
+python train_deep_router.py
+python validate_deep_router.py
+```
 
-Develop a neural network model to predict the distribution of water across the terrain rainfall.
+`--clean` deliberately replaces generated samples in the selected output
+directory. Without it, the generator refuses to mix samples made from different
+configurations.
+
+## Three routing choices
+
+| Router | Driving information | Useful when |
+| --- | --- | --- |
+| `kinematic` | terrain slope and local depth | a fast, directional first look is enough |
+| `diffusive` | evolving water-surface slope | ponding and flow reversal should be represented |
+| `shallow_water` | depth plus x/y momentum | acceleration and momentum exchange are part of the question |
+
+Select a default in `config/config.yaml`, or construct any router directly:
+
+```python
+from drl import create_router
+
+router = create_router("diffusive", dem, "config/config.yaml")
+depth_over_time = router.run(rainfall)
+```
+
+The solvers share one interface and one set of boundary, roughness, grid, and
+time-step controls. They use explicit, vectorized updates intended for short
+experiments on modest grids. They are not substitutes for calibrated flood
+models or hazard products.
+
+## How the code is organized
+
+- `src/drl/routing_physics.py` contains Manning discharge, Saint-Venant fluxes,
+  wave speed, and friction relationships.
+- `src/drl/routing_numerics.py` contains face construction, divergence, flux
+  limiting, boundary treatment, and CFL time-step control.
+- `src/drl/overland_router.py` combines those pieces into the three public
+  routers.
+- `src/drl/dem_generator.py` and `rain_generator.py` create seeded physical
+  inputs.
+- `src/drl/data_generator.py` produces versioned `.npz` samples and separate
+  preview PNGs. Learning always uses the physical arrays, never colormap pixels.
+- `src/drl/deep_router.py` contains the compact U-Net surrogate.
+- `tests/` checks conservation-related behavior, directional symmetry, native
+  model shapes, dataset provenance, and physical array loading.
+
+The manuscript in `readme/drl.pdf` develops the same sequence with figures and
+equations, beginning with the explicit rules and ending with the learned
+reduction.

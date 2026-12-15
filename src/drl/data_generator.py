@@ -1,120 +1,221 @@
-# src/drl/data_generator.py
+"""Generate reproducible training samples for the routing surrogate."""
 
+from __future__ import annotations
+
+import argparse
+import json
 import os
+import shutil
+from multiprocessing import Pool, cpu_count
+from pathlib import Path
+
 import numpy as np
-import random
 from tqdm import tqdm
-from drl.utils import load_config, save_array_as_image, generate_elliptical_cloud_mask
-from drl import DEMSimulator, RainfallSimulator, DiffusiveWaveRouter
 
-def generate_training_dataset(config_path: str = './config.config.yml', out_dir='dataset'):
-    """
-    Generate a dataset for training a surrogate pluvial flooding model.
+from .dem_generator import DEMSimulator
+from .dataset_provenance import DATASET_SCHEMA_VERSION, config_digest
+from .overland_router import create_router
+from .rain_generator import RainfallSimulator
+from .utils.cloud_mask import generate_elliptical_cloud_mask
+from .utils.config_loader import load_config
+from .utils.viz import save_array_as_image
 
-    Each sample includes:
-      - DEM [H, W]
-      - Rain snapshots [N, H, W] (subsampled from storm)
-      - Sample water depth [H, W] from overland routing
 
-    Args:
-        config_path (str): Path to YAML config file.
-        out_dir (str): Directory to save output .npz files.
-    """
-    cfg = load_config(config_path)
-    os.makedirs(out_dir, exist_ok=True)
-    out_npz_dir = os.path.join(out_dir, "npz")
-    out_png_dir = os.path.join(out_dir, "png")
-    os.makedirs(out_npz_dir, exist_ok=True)
-    os.makedirs(out_png_dir, exist_ok=True)
+def _prepare_output(
+    out_dir: Path,
+    config: dict,
+    clean: bool,
+) -> tuple[Path, Path]:
+    npz_dir = out_dir / "npz"
+    png_dir = out_dir / "png"
+    manifest_path = out_dir / "manifest.json"
 
-    # Config values
-    num_samples = cfg["dataset"]["num_samples"]
-    n_snapshots = cfg["dataset"]["rain_snapshots"]
-    stride = cfg["dataset"]["snapshot_stride"]
-    use_momentum = cfg["dataset"].get("use_momentum_routing", True)
-    apply_cloud_mask = cfg["dataset"]["apply_cloud_mask"]
+    if clean:
+        shutil.rmtree(npz_dir, ignore_errors=True)
+        shutil.rmtree(png_dir, ignore_errors=True)
+        if manifest_path.exists():
+            manifest_path.unlink()
 
-    # Initialize simulators
-    dem_sim = DEMSimulator(config_path)
-    rain_sim = RainfallSimulator(config_path)
+    existing_samples = list(npz_dir.glob("sample_*.npz")) if npz_dir.exists() else []
+    existing_images = list(png_dir.glob("sample_*")) if png_dir.exists() else []
+    expected_digest = config_digest(config)
 
-    for i in tqdm(range(num_samples), desc="Generating samples"):
-        # Generate DEM
-        dem = dem_sim.generate_dem()
-        dem = dem_sim.trim_edges(dem)
+    if existing_samples or existing_images:
+        if not manifest_path.exists():
+            raise RuntimeError(
+                f"{out_dir} contains an unversioned dataset; choose a new output "
+                "directory or rerun with --clean"
+            )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("config_sha256") != expected_digest:
+            raise RuntimeError(
+                f"{out_dir} was generated with a different configuration; "
+                "choose a new output directory or rerun with --clean"
+            )
 
-        # Generate rainfall (random direction)
-        rain = rain_sim.generate(dem)
-        T_rain, H, W = rain.shape
+    npz_dir.mkdir(parents=True, exist_ok=True)
+    png_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema_version": DATASET_SCHEMA_VERSION,
+        "config_sha256": expected_digest,
+        "num_samples": int(config["dataset"]["num_samples"]),
+        "router": config["dataset"].get(
+            "router", config["routing"].get("solver", "diffusive")
+        ),
+    }
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return npz_dir, png_dir
 
-        # Run routing
-        if use_momentum:
-            print("Shallow Water Router not yet implimented")
-        else:
-            router = DiffusiveWaveRouter(dem, config_path)
 
-        # Run routing to get full water‐depth sequence
-        h_sequence = router.run(rain)
+def _generate_one_sample(task: tuple) -> int:
+    i, config_path, npz_dir, png_dir = task
+    npz_dir = Path(npz_dir)
+    png_dir = Path(png_dir)
+    config = load_config(config_path)
+    dataset_config = config["dataset"]
+    seed = int(dataset_config.get("seed", 42)) + i
+    rng = np.random.default_rng(seed)
 
-        # Total storm length and sampling parameters
-        T_rain, H, W = rain.shape
-        N = n_snapshots
-        S = stride
+    dem_simulator = DEMSimulator(config_path, seed=seed)
+    rain_simulator = RainfallSimulator(config_path, seed=seed + 1_000_000)
+    dem = dem_simulator.trim_edges(dem_simulator.generate_dem()).astype(np.float32)
+    rainfall = rain_simulator.generate(dem)
 
-        # Earliest we can sample so that we can include exactly N rain frames ending at t_sample
-        min_time = (N - 1) * S
+    router_name = dataset_config.get(
+        "router", config["routing"].get("solver", "diffusive")
+    )
+    router = create_router(router_name, dem, config_path)
+    depth_sequence = router.run(rainfall, progress=False)
 
-        # Pick a sample time between min_time and the last rain frame
-        t_sample = random.randint(min_time, T_rain - 1)
-        print(f"\n Sample of routing taken at {t_sample}")
-        h_sample = h_sequence[t_sample]
+    frame_count = int(dataset_config["rain_snapshots"])
+    stride = int(dataset_config["snapshot_stride"])
+    earliest = (frame_count - 1) * stride
+    if earliest >= rainfall.shape[0]:
+        raise ValueError(
+            "rain_snapshots and snapshot_stride require more storm frames than "
+            "the rainfall simulator produced"
+        )
+    sample_time = int(rng.integers(earliest, rainfall.shape[0]))
+    snapshot_times = np.arange(
+        sample_time - (frame_count - 1) * stride,
+        sample_time + 1,
+        stride,
+        dtype=np.int32,
+    )
+    rain_stack = rainfall[snapshot_times].copy()
 
-        # Build N snapshot indices *ending* at t_sample, spaced by S
-        # i=0 → t_sample - (N-1)*S ... i=N-1 → t_sample
-        snapshot_indices = [t_sample - i * S for i in reversed(range(N))]
-        print(f"Snapshots of precipitation leading up to sample: {snapshot_indices}")
-        # e.g. N=5, S=2, t_sample=20 → [12,14,16,18,20]
+    if dataset_config.get("apply_cloud_mask", False):
+        cloud_mask = generate_elliptical_cloud_mask(
+            dem.shape,
+            max_coverage=float(dataset_config.get("max_cloud_coverage", 0.2)),
+            rng=rng,
+        )
+        rain_stack[:, cloud_mask == 1] = 0.0
 
-        rain_stack = np.stack([rain[t] for t in snapshot_indices], axis=0)
+    depth = depth_sequence[sample_time].astype(np.float32)
+    npz_path = npz_dir / f"sample_{i:05d}.npz"
+    temporary_path = npz_dir / f"sample_{i:05d}.tmp.npz"
+    np.savez_compressed(
+        temporary_path,
+        dem=dem,
+        rain=rain_stack.astype(np.float32),
+        h_sample=depth,
+        sample_time=np.int32(sample_time),
+        snapshot_times=snapshot_times,
+        router=np.asarray(router_name),
+    )
+    os.replace(temporary_path, npz_path)
 
-        if apply_cloud_mask:
-            # Apply synthetic cloud occlusion mask
-            H, W = rain_stack.shape[1:]
-            cloud_mask = generate_elliptical_cloud_mask((H, W), max_coverage=0.2)
-            rain_stack[:, cloud_mask == 1] = 0.0  # set occluded pixels to zero
+    sample_png_dir = png_dir / f"sample_{i:05d}"
+    sample_png_dir.mkdir(parents=True, exist_ok=True)
+    elevation_range = config["dem"].get("elevation_range", [0.0, 10.0])
+    rain_max = float(config["rainfall"]["intensity_range"][1])
+    depth_max = float(dataset_config.get("depth_scale", max(float(depth.max()), 0.01)))
+    save_array_as_image(
+        dem,
+        sample_png_dir / "dem.png",
+        cmap="terrain",
+        vmin=float(elevation_range[0]),
+        vmax=float(elevation_range[1]),
+    )
+    for j, rain_frame in enumerate(rain_stack):
+        save_array_as_image(
+            rain_frame,
+            sample_png_dir / f"rain_{j:03d}.png",
+            cmap="Blues",
+            vmin=0.0,
+            vmax=rain_max,
+        )
+    save_array_as_image(
+        depth,
+        sample_png_dir / "h_sample.png",
+        cmap="Blues",
+        vmin=0.0,
+        vmax=depth_max,
+    )
+    return i
 
-        # Save raw tensors
-        npz_path = os.path.join(out_npz_dir, f"sample_{i:05d}.npz")
-        np.savez_compressed(npz_path,
-                            dem=dem,
-                            rain=rain_stack,
-                            h_sample=h_sample)
 
-        # Save images
-        sample_png_dir = os.path.join(out_png_dir, f"sample_{i:05d}")
-        os.makedirs(sample_png_dir, exist_ok=True)
+def generate_training_dataset(
+    config_path: str | Path = "config/config.yaml",
+    out_dir: str | Path = "dataset",
+    *,
+    workers: int = 1,
+    clean: bool = False,
+) -> None:
+    """Generate a versioned dataset of physical arrays and preview images."""
 
-        save_array_as_image(dem,
-                            os.path.join(sample_png_dir, "dem.png"),
-                            cmap="gray")
-        for j, t in enumerate(snapshot_indices):
-            save_array_as_image(rain[t],
-                                os.path.join(sample_png_dir, f"rain_{j:03d}.png"),
-                                cmap="Blues")
-        save_array_as_image(h_sample,
-                            os.path.join(sample_png_dir, "h_sample.png"),
-                            cmap="Blues")
+    config_path = str(Path(config_path).resolve())
+    config = load_config(config_path)
+    out_dir = Path(out_dir)
+    npz_dir, png_dir = _prepare_output(out_dir, config, clean=clean)
+    sample_count = int(config["dataset"]["num_samples"])
+    tasks = [
+        (i, config_path, str(npz_dir), str(png_dir)) for i in range(sample_count)
+    ]
 
-        router.reset()
-    print(f"✅ Saved {num_samples} samples to {out_dir}")
+    if workers == 0:
+        workers = cpu_count()
+    if workers < 1:
+        raise ValueError("workers must be non-negative; use 0 for all CPU cores")
+
+    if workers == 1:
+        iterator = map(_generate_one_sample, tasks)
+        for _ in tqdm(iterator, total=sample_count, desc="Generating samples"):
+            pass
+    else:
+        with Pool(processes=workers) as pool:
+            iterator = pool.imap_unordered(_generate_one_sample, tasks)
+            for _ in tqdm(iterator, total=sample_count, desc="Generating samples"):
+                pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="config/config.yaml")
+    parser.add_argument("--out-dir", default="dataset")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="worker processes; use 0 for all available CPU cores",
+    )
+    parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="replace an existing generated dataset in the output directory",
+    )
+    args = parser.parse_args()
+    generate_training_dataset(
+        args.config,
+        args.out_dir,
+        workers=args.workers,
+        clean=args.clean,
+    )
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Generate synthetic flood training data")
-    parser.add_argument("--config", type=str, default="./config/config.yaml", help="Path to config file")
-    parser.add_argument("--out_dir", type=str, default="dataset", help="Output directory")
-
-    args = parser.parse_args()
-    generate_training_dataset(config_path=args.config, out_dir=args.out_dir)
+    main()

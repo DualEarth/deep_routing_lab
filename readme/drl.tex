@@ -1,208 +1,289 @@
 \documentclass{article}
 
-
 \usepackage{PRIMEarxiv}
-
-\usepackage[utf8]{inputenc} % allow utf-8 input
-\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
-\usepackage{hyperref}       % hyperlinks
-\usepackage{url}            % simple URL typesetting
-\usepackage{booktabs}       % professional-quality tables
-\usepackage{amsfonts}       % blackboard math symbols
-\usepackage{nicefrac}       % compact symbols for 1/2, etc.
-\usepackage{microtype}      % microtypography
-\usepackage{fancyhdr}       % header
-\usepackage{graphicx}       % graphics
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{booktabs}
+\usepackage{courier}
+\usepackage{fancyhdr}
 \usepackage{float}
-\graphicspath{{media/}}     % organize your images and other figures under media/ folder
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{url}
+\hypersetup{
+  pdftitle={Deep Routing Lab: From Explicit Flow Rules to a Learned Reduction},
+  pdfauthor={Jonathan M. Frame},
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=blue,
+  urlcolor=blue
+}
 
-%Header
 \pagestyle{fancy}
 \thispagestyle{empty}
-\rhead{ \textit{ }} 
-
-% Update your Headers here
 \fancyhead[LO]{deep routing lab}
-% \fancyhead[RE]{Firstauthor and Secondauthor} % Firstauthor et al. if more than 2 - must use \documentclass[twoside]{article}
+\rhead{\textit{}}
 
-
-
-  
-%% Title
-\title{Deep Routing Lab
-% %%%% Cite as
-% %%%% Update your official citation here when published 
-% \thanks{\textit{\underline{Citation}}: 
-% \textbf{Authors. Title. Pages.... DOI:000000/11111.}} 
-}
+\title{Deep Routing Lab:\\From Explicit Flow Rules to a Learned Reduction}
 
 \author{
   Jonathan M. Frame \\
   University of Alabama \\
   Department of Geological Sciences \\
-  Tuscaloosa, AL\\
-  \texttt{\{jmframe\}@ua.edu} \\
-  %% examples of more authors
+  Tuscaloosa, AL \\
+  \texttt{jmframe@ua.edu}
 }
-
 
 \begin{document}
 \maketitle
 
-
 \begin{abstract}
-Deep Routing Lab is a codebase designed for hydrologists to build an intuition for using geospatial machine learning methods. This lab includes examples of training a convolutional neural network on synthetic data representing digital terrain, dynamic storm precipitation and terrain routing. The trained network represents a toy (surrogate) model of routing water from precipitation-driven flow across a terrain. 
+A rainfall field moving across a terrain can be described by a sequence of
+local updates: rain adds water, surface gradients move it between cells, and
+boundary conditions determine where it can leave. Deep Routing Lab makes that
+sequence inspectable. A seeded terrain and storm can be routed with a
+kinematic-wave approximation, a diffusive-wave approximation, or a
+two-dimensional Saint-Venant solver. The three models share inputs and an
+interface while retaining different physical information. Their simulated
+states then provide examples for a compact convolutional network that maps
+terrain and recent rainfall directly to water depth at a selected time. This
+learned mapping is treated as a computational reduction of a bounded routing
+problem, not as a substitute for the process that generated it. The resulting
+code path moves from physical assumptions, through numerical updates and data
+provenance, to a testable surrogate without concealing the choices made at
+each stage.
 \end{abstract}
 
+\section{A terrain, a storm, and a state}
 
-\section{Introduction}
-Hydrologists are increasingly working with machine learning, deep learning, neural networks and all sorts of artificial intelligence. There is a need for improving the education for undergraduates and graduate students of hydrology. We've previously offered the deep bucket lab for developing skills and intuition for time series modeling in hydrology. Here we offer the routing lab for skills and intuition for geospatial modeling in hydrology. Geospatial modeling is useful for many applications of remote sensing, and for general movement of water around the globe. 
+Consider a gridded landscape with elevation $z(x,y)$. A moving storm supplies
+a rainfall rate $R(x,y,t)$, and the quantity of interest is water depth
+$h(x,y,t)$. The common statement behind every router in this lab is conservation
+of water,
+\begin{equation}
+  \frac{\partial h}{\partial t} + \nabla \cdot \mathbf{q} = R,
+  \label{eq:continuity}
+\end{equation}
+where $\mathbf{q}$ is discharge per unit width. The routers differ in how they
+determine $\mathbf{q}$ and in how much of the evolving flow state they retain.
 
-Applications of geospatial modeling in hydrology are not as popular as time series modeling. 
+This small system already contains an important computational choice. One can
+follow Equation~\ref{eq:continuity} through every stable timestep, or one can
+ask whether a repeated class of routing calculations admits a shorter mapping
+from its inputs to a selected state. The lab keeps both paths available.
 
-Much research has been done for these types of AI applications \cite{behroozi2025sensitivity}. This lab follows the theoretical reasoning for the flood inundation mapping by \cite{frame2024rapid}.
+\section{Computational reduction as the organizing experiment}
 
-\section{Convolution as a geospatial model}
-\label{sec:conv}
-Convolutional networks, especially those with multiple layers and skip connections, have the ability to pass information from the input data to the target prediction at various scales and at various distances within the modeling domain. This makes them ideal for geospatial hydrological modeling because hydrological responses depend on phenomena that occurs at a variety of scales and distances. They work well on images, and for a long time were the gold standard of image processing, and this also makes them ideal for geospatial modeling, since the majority of our environmental and hydrological data comes in the form of images, either portraying input variables like temperature, or relevant data from satellites.
+A routing solver produces a state by applying local rules repeatedly. The
+result at time $t$ generally depends on the states that came before it; skipping
+those states is not normally allowed by the numerical method. This resembles
+the broader idea of computational irreducibility: for some systems, the most
+reliable way to know a later state is to perform the intermediate computation
+\cite{wolfram2023second}.
 
-\section{Simple CNN examples}
-\label{sec:simple}
+The surrogate explores a narrower question. Within a controlled distribution
+of terrains and storms, can a model learn a direct approximation
+\begin{equation}
+  \left[z, R_{t-8}, R_{t-6}, R_{t-4}, R_{t-2}, R_t\right]
+  \longmapsto \hat{h}_t?
+  \label{eq:reduction}
+\end{equation}
+If it can, the selected input--output relationship is computationally reducible
+to useful accuracy over that distribution. The explicit solver remains
+essential: it defines the target, exposes the assumptions being compressed,
+and supplies cases that reveal where the shorter mapping fails. Reduction here
+is therefore empirical and conditional, rather than a claim that the complete
+flow dynamics can always be bypassed.
 
-This section introduces students to convolutional neural networks (CNNs) through two self-contained examples. Both examples use synthetic image data, where the task is to predict the pixel-wise product of two input images. This setup is intentionally simple to isolate and explore how CNNs learn spatial relationships and perform pixel-wise operations.
+\section{Constructing the physical inputs}
 
-\subsection{Monolith example in Jupyter notebook}
-\label{sec:mono}
+\subsection{Synthetic terrain}
 
-The monolithic example is implemented as a single Jupyter notebook (\texttt{MONO\_notebook\_simpleCNN1.ipynb}). It combines data generation, model definition, training, and evaluation in a single script. This format helps students:
-\begin{itemize}
-    \item Understand each step of the machine learning workflow in a linear, top-down fashion.
-    \item See how synthetic image data can be used to learn spatial transformations.
-    \item Trace how a CNN propagates and transforms information through convolution, pooling, and dense layers.
-    \item Experiment with architecture choices like filter size, hidden dimensions, and learning rate.
-\end{itemize}
+The terrain generator begins with low-frequency random structure, interpolates
+it to the model grid, and applies vectorized smoothing. Shallow channels are
+carved from high boundary cells along locally low routes. Elevations are kept
+within a configured range, and edge cells are trimmed before routing. A seed is
+assigned to each sample, so a terrain can be regenerated from its configuration
+and sample number.
 
-By working through this notebook, students gain an intuitive understanding of:
-\begin{itemize}
-    \item What a CNN is doing at each layer.
-    \item How two separate image inputs are encoded, fused, and decoded into a spatial prediction.
-    \item How network depth and nonlinearity influence model capacity, even for a simple pixel multiplication task.
-\end{itemize}
+The terrain is deliberately compact: the default routed grid contains
+$54\times54$ cells at 30~m spacing. This is large enough to show convergent
+flow, ponding, and boundary effects while remaining quick to inspect cell by
+cell.
 
-\subsection{A cleaner setup for deep learning}
-\label{sec:clean}
+\subsection{Moving rainfall}
 
-To build better coding habits and prepare for more complex tasks, a modular version of the same CNN is also included. This setup separates responsibilities into multiple files:
-\begin{itemize}
-    \item \texttt{cnn\_model.py}: CNN architecture
-    \item \texttt{data\_generation.py}: Synthetic data creation and preprocessing
-    \item \texttt{train\_model.py}: Model training loop
-    \item \texttt{evaluate\_model.py}: Visualization and performance evaluation
-    \item \texttt{config.py}: Centralized parameter definitions
-\end{itemize}
+Rainfall is represented by a Gaussian pulse whose center moves from one edge
+of the grid to the opposite edge. Intensity, translation speed, and spatial
+spread are sampled within configured ranges. Generating four cardinal
+directions with one parameter set isolates the effect of storm direction;
+sampling one direction produces the varied cases used for surrogate data.
+Rainfall is stored as a rate in metres per second and is converted to depth by
+the router timestep.
 
-This modular structure reflects standard practice in research and production ML pipelines. By working through this version, students learn:
-\begin{itemize}
-    \item How to organize a deep learning project into reusable components.
-    \item How to configure experiments using shared parameter files.
-    \item How evaluation and visualization are integrated into a learning workflow.
-\end{itemize}
+\section{Three descriptions of overland flow}
 
-Together, the monolithic and modular versions provide complementary experiences. The monolithic version helps students understand CNN behavior at a conceptual level, while the modular version prepares them to scale up to real-world, maintainable research code.
+The routers share the same rainfall, grid, roughness, boundary setting, and
+output convention. Each returns exactly one depth map per model timestep. The
+difference is the physical information used to form the fluxes.
 
-\subsubsection{Excercise: Modify the target process}
-\label{sec:simpleexcercise}
+\subsection{Kinematic wave}
 
-In the simple CNN examples, the model is trained to reproduce the result of a predefined function that transforms two input images, $x_1$ and $x_2$, into a target image $y$. This transformation is defined in the function \texttt{SYSTEM\_PROCESS}, which currently computes the element-wise product:
+The kinematic router assumes that terrain slope controls the flow direction.
+Manning discharge is evaluated at cell faces using the upstream water depth,
+\begin{equation}
+  \mathbf{q} = -\frac{1}{n} h^{5/3}
+  \frac{\nabla z}{\sqrt{|\nabla z|}},
+  \label{eq:kinematic}
+\end{equation}
+with zero discharge where the gradient vanishes. Because the driving slope is
+fixed, this is the shortest explicit path through the problem. It is useful for
+seeing drainage structure quickly, but it cannot represent backwater or flow
+reversal caused by a changing water surface.
 
-\begin{verbatim}
-def SYSTEM_PROCESS(x1, x2):
-    return x1 * x2
-\end{verbatim}
+\subsection{Diffusive wave}
 
-This provides a useful but simple task for the network: it must learn to identify how each pixel in the output corresponds to the multiplication of the matching pixels in the two inputs.
+The diffusive router uses the hydraulic potential $z+h$ in place of terrain
+alone,
+\begin{equation}
+  \mathbf{q} = -\frac{1}{n} h^{5/3}
+  \frac{\nabla(z+h)}{\sqrt{|\nabla(z+h)|}}.
+  \label{eq:diffusive}
+\end{equation}
+Ponded water can alter the local gradient, spread across flatter areas, and
+reverse a face flux. This is the default reference router for the surrogate
+dataset because it adds those effects without carrying momentum variables.
 
-Try replacing it with a different operation in \texttt{SYSTEM\_PROCESS}, such as:
-\begin{itemize}
-  \item \texttt{(x1 + x2) / 2}
-  \item \texttt{np.maximum(x1, x2)}
-  \item \texttt{np.sin(x1) + np.cos(x2)}
-\end{itemize}
+\subsection{Saint-Venant equations}
 
-Retrain the model and observe how the network adapts to different target behaviors.
-
-\section{The Source Code}
-\label{sec:src}
-
-Most of the lab work takes place in \texttt{src/dr/}, which includes modules for generating synthetic data, training a convolutional network, and plotting results—similar to the simple CNN example, but now with more realistic (though fictional) hydrologic responses.
-
-To enable full functionality, run \texttt{pip install .} from the project root. 
-
-\section{Synthetic terrain generation}
-\label{sec:terrain}
-The synthetic terrain is generated using the code in \texttt{src/drl/dem\_generator.py}, which includes a stochastic simulator that evolves a digital elevation model (DEM) over time. It begins with low-frequency noise to represent broad elevation patterns and iteratively adds smooth perturbations to simulate natural terrain variability. At each iteration, the DEM is modified by one of three operations: strong smoothing, light smoothing, or river carving. These introduce realistic topographic features while maintaining a controlled elevation range.
-
-The river carving algorithm emulates erosion by starting from a random edge point and cutting a shallow path across the DEM, simulating flow-driven terrain modification. All DEMs are clipped at the edges to avoid boundary artifacts. This approach produces varied but hydrologically plausible terrain samples that can be used as input to routing and CNN models.
-
-\section{Synthetic storm generation}
-\label{sec:storm}
-
-Rainfall inputs are generated using the simulator in \texttt{src/drl/rain\_generator.py}. Each storm is modeled as a Gaussian rainfall pulse that travels across the DEM in a randomly chosen cardinal direction (north, south, east, or west). Key parameters such as intensity, speed, and spread (sigma) are sampled randomly within user-defined ranges.
-
-The storm moves one step per timestep, depositing rainfall in a spatially distributed pattern centered along its path. The simulator supports generating storms in a single direction or in all four directions using consistent storm parameters, enabling controlled comparisons in routing experiments.
-
-\section{Hyrdaulic Routing}
-\label{sec:routing}
-
-Surface water movement is simulated using a diffusive wave approximation implemented in \texttt{src/drl/overland\_router.py}. The model uses explicit time stepping to compute water depth changes over a digital elevation model (DEM) in response to rainfall. It accounts for topographic slopes, Manning's roughness, and gravitational acceleration to calculate overland flow.
-
-Rainfall is applied as a time-varying input, and water routing proceeds with adaptive sub-timesteps to satisfy the CFL condition for numerical stability. At each step, water fluxes between cells are computed based on hydraulic gradients, and divergence of those fluxes is used to update local water depth. The model stores the evolving water depth fields for later analysis or comparison with predictions.
-
-\section{Generating Training Data}
-\label{sec:datagen}
-
-Synthetic training data is generated using \texttt{src/drl/data\_generator\_parll.py}. Each sample consists of a digital elevation model (DEM), a sequence of rainfall snapshots, and a corresponding water depth field computed from hydraulic routing.
-
-For each sample, the pipeline performs the following steps: (1) generate a random DEM, (2) simulate a storm over that terrain, (3) compute the resulting water depths using the diffusive wave router, and (4) extract rainfall snapshots leading up to a randomly selected timestep. These components are saved both as compressed NumPy arrays and as visualization-ready PNG images.
-
-To run the generator:
-\begin{verbatim}
-python src/drl/data_generator_parll.py --config config/config.yaml --out_dir dataset/
-\end{verbatim}
-
-This script uses all available CPU cores to parallelize the process and create a large training set efficiently.
-
-\section{Deep Routing Emulator}
-\label{sec:deeprouting}
-
-To accelerate hydraulic simulations, we introduce a deep learning emulator that learns to reproduce the behavior of the routing model. Instead of computing water depth through numerical integration of physical equations, this model predicts the final depth field directly from the initial terrain and rainfall inputs. This approach enables faster predictions while maintaining spatial accuracy.
-
-The model takes as input a digital elevation map (DEM) and a sequence of rainfall snapshots leading up to a specific timestep. These are stacked along the channel dimension and passed to a convolutional network, which outputs a single-channel image representing the predicted water depth at that timestep. See Figure~\ref{fig:model_io} for an illustration of the model's input–output structure.
+The shallow-water router retains water depth and the two momentum components,
+$\mathbf{U}=[h,hu,hv]^T$. It advances the conservative form
+\begin{equation}
+  \frac{\partial \mathbf{U}}{\partial t}
+  + \frac{\partial \mathbf{F}(\mathbf{U})}{\partial x}
+  + \frac{\partial \mathbf{G}(\mathbf{U})}{\partial y}
+  = \mathbf{S}_{\mathrm{bed}} + \mathbf{S}_{\mathrm{friction}}
+  + [R,0,0]^T.
+  \label{eq:sv}
+\end{equation}
+The fluxes contain momentum advection and hydrostatic pressure. Bed slope
+changes momentum, and Manning friction is applied semi-implicitly. A first-order
+Rusanov flux is used at cell faces. This method is intentionally modest: it
+retains the full momentum variables but avoids the reconstruction and
+high-order machinery used in operational hydraulic models.
 
 \begin{figure}[H]
-    \centering
-    \includegraphics[width=0.85\textwidth]{fig/modelio.png}
-    \caption{Schematic of the deep routing emulator input and output. The model receives a DEM and multiple rainfall snapshots as input channels, stacked along the channel dimension. It outputs a single-channel map representing predicted water depth at a future timestep.}
-    \label{fig:model_io}
+  \centering
+  \includegraphics[width=\textwidth]{fig/solver_comparison.png}
+  \caption{One seeded terrain and storm routed to the same timestep. The
+  kinematic and diffusive solutions concentrate water along preferred paths,
+  while the momentum solution spreads the advancing state more broadly. A
+  shared colour scale is limited at the combined 99th percentile so isolated
+  ponding cells do not hide the spatial comparison. Runtimes are illustrative
+  single-process measurements and vary by computer.}
+  \label{fig:solvers}
 \end{figure}
 
-\subsection{Architecture}
-\label{sec:arch}
+Figure~\ref{fig:solvers} is not a ranking of accuracy. It shows the behavior
+introduced by each rule set. A useful comparison begins by asking which state
+variables are necessary for the question, then chooses the shortest solver
+that retains them.
 
-The emulator is implemented in \texttt{src/drl/deep\_router.py} as a U-Net-style convolutional neural network. The network consists of a multi-scale encoder–decoder structure with skip connections and residual decoder blocks. It takes multi-channel geospatial input (e.g., stacked DEM and rainfall images) and outputs a single-channel map of predicted water depth.
+\section{Numerics remain separate from physics}
 
-The architecture is designed to capture both local and global spatial patterns in the input, making it well-suited for emulating the effects of terrain, rainfall intensity, and spatial water routing without iterative time stepping.
+The source code follows the distinction used in the equations. Physical
+relationships are defined in \path{routing_physics.py}: Manning discharge,
+Saint-Venant fluxes, gravity-wave speed, and friction. Grid operations are
+defined in \path{routing_numerics.py}: face gradients, divergence, Rusanov
+flux assembly, boundary states, positivity limiting, and CFL timestep control.
+The router classes in \path{overland_router.py} combine these pieces.
 
-\subsection{A computational shortcut}
-\label{sec:comp}
+This separation makes a change interpretable. Replacing Manning roughness
+changes a physical relationship; replacing the face flux changes a numerical
+approximation. The two decisions can be tested independently. All explicit
+routers use adaptive substeps within the configured output timestep and reject
+non-finite or negative forcing. Scalar routers limit donor-cell outflow so a
+cell cannot release more water than it contains. Open boundaries allow water
+to leave; closed boundaries retain it.
 
-The task of the deep routing model is to learn a shortcut: given several rainfall inputs at discrete times and a terrain map, predict the final depth of inundation without simulating the full time evolution. The physical routing model integrates fine-scale processes over many small time steps, constrained by numerical stability and resolution. The emulator replaces this with a single forward pass.
+\section{From routed states to trustworthy samples}
 
-This compression of physical evolution into an instantaneous transformation echoes what Wolfram describes as a computational reduction—finding a simpler rule that produces the same outcome as a more complex one~\cite{wolfram2023second}. Here, the deep model aims to approximate a snapshot state of a dynamical system through learned structure, rather than explicit simulation.
+Each sample contains a DEM, five rainfall fields, a routed depth target, the
+selected timestep, and the rainfall indices used. Physical arrays are stored
+in compressed NumPy files. PNG files are generated separately for inspection
+with fixed colour limits; they are never used as model inputs. This distinction
+preserves rainfall magnitude, depth units, and the meaning of zero.
 
-%Bibliography
-\bibliographystyle{unsrt}  
-\bibliography{references}  
+A dataset manifest records its schema, configuration digest, sample count, and
+reference router. The generator refuses to mix an existing unversioned dataset
+or samples produced from another configuration unless replacement is requested
+explicitly. Sample-specific seeds make serial and parallel generation produce
+the same cases.
 
+\section{The learned reduction}
+
+The surrogate receives one elevation channel and five rainfall channels. A
+compact U-Net encodes the fields at several spatial scales and decodes a single
+non-negative depth map. Bilinear resizing matches each skip connection to its
+native grid shape, so the $54\times54$ data do not require artificial padded
+borders. The default network begins with 16 channels; this keeps a full
+training run practical on a CPU while preserving the multi-scale structure.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.74\textwidth]{fig/modelio.png}
+  \caption{One physical training example. The explicit diffusive router
+  reaches the target through a sequence of stable updates. The network sees
+  terrain and five recent rainfall states and learns the shorter mapping in
+  Equation~\ref{eq:reduction}. The target and final rainfall field refer to the
+  same timestep; earlier rainfall supplies the recent forcing history.}
+  \label{fig:model_io}
+\end{figure}
+
+Elevation, rainfall, and depth are scaled with fixed values from the
+configuration rather than normalized image by image. The train, validation,
+and test partitions use a recorded split seed. Validation figures obtain their
+terrain from the same tensor as the prediction and retain the sample name,
+preventing a visually convincing comparison from being paired with the wrong
+topography.
+
+The network's success should be read together with its domain. It approximates
+states generated by a selected router, grid, rainfall family, and terrain
+generator. A low validation error shows that this bounded computation has a
+learnable reduction. It does not establish that a new physical regime, finer
+grid, or different boundary condition will share the same shortcut.
+
+\section{A compact path through the lab}
+
+The default sequence can be run from the repository root:
+\begin{verbatim}
+python -m pip install -e ".[test]"
+pytest -q
+jupyter notebook notebooks/generate_dem_and_rainfall.ipynb
+python -m drl.data_generator --workers 0 --clean
+python train_deep_router.py
+python validate_deep_router.py
+\end{verbatim}
+The notebook holds terrain and rainfall fixed while the three routers change;
+the remaining commands repeat that explicit calculation, learn its reduction,
+and test physical behavior, provenance, and native network dimensions.
+
+\section{Scope}
+
+These models are intentionally transparent and fast. Synthetic channels do not
+represent surveyed drainage networks; Gaussian storms omit atmospheric
+structure; the first-order momentum solver is more diffusive than a
+high-resolution hydraulic model; and no parameter has been calibrated to a
+particular place. Those limits are useful because they keep the chain from an
+assumption to its consequence short enough to inspect. More elaborate terrain,
+forcing, fluxes, or learned architectures can be introduced without changing
+the experiment: define the explicit computation, observe the states it
+produces, and test whether a shorter mapping preserves what matters.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
 
 \end{document}

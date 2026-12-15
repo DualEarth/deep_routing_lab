@@ -1,8 +1,13 @@
+readme/drl.aux
+readme/drl.bbl
+readme/drl.blg
+readme/drl.out
+development_prompts/
 trained_model/
 notebooks/outputs/
 validation_plots/
 dataset/
-dataset*
+/dataset*
 .DS_store
 
 # Byte-compiled / optimized / DLL files

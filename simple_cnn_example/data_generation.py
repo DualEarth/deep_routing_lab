@@ -22,39 +22,33 @@ def SYSTEM_PROCESS(x1, x2):
     return x1 * x2  # Can be replaced with any other operation
 # ──────────────────────────────────────────────────────────────────────
 
-def generate_synthetic_data():
-    # Initialize arrays to store synthetic data
-    X1 = np.zeros((num_images, image_size, image_size), dtype=np.float32)
-    X2 = np.zeros((num_images, image_size, image_size), dtype=np.float32)
-    y = np.zeros((num_images, image_size, image_size), dtype=np.float32)
-    
-    # Generate X1 as variations of sin() with random multiplier, addition, and rotation
-    for i in range(num_images):
-        multiplier1 = np.random.uniform(0.8, 1.2)
-        addition1 = np.random.uniform(-.1, 0.1)
-        rotation1 = np.random.uniform(10, 80)  # Rotation angle in degrees
-        
-        for x in range(image_size):
-            for y in range(image_size):
-                X1[i, x, y] = multiplier1 * np.sin(rotation1 * np.pi / 180 + x * np.pi / 180) + addition1
-    
-    # Generate X2 as variations of cos() with random multiplier, addition, and rotation
-    for i in range(num_images):
-        multiplier2 = np.random.uniform(0.8, 1.2)
-        addition2 = np.random.uniform(-.1, 0.1)
-        rotation2 = np.random.uniform(10, 80)  # Rotation angle in degrees
-        
-        for x in range(image_size):
-            for y in range(image_size):
-                X2[i, x, y] = multiplier2 * np.cos(rotation2 * np.pi / 180 + y * np.pi / 180) + addition2
-    
-    # Calculate y as the element-wise product of X1 and X2
-    y = SYSTEM_PROCESS(X1, X2)
+def generate_synthetic_data(seed: int = 42):
+    """Generate a reproducible toy reduction: two fields map to their product."""
+    rng = np.random.default_rng(seed)
+    shape = (num_images, 1, 1)
+    x_angle = np.deg2rad(np.arange(image_size, dtype=np.float32))[None, :, None]
+    y_angle = np.deg2rad(np.arange(image_size, dtype=np.float32))[None, None, :]
+
+    multiplier1 = rng.uniform(0.8, 1.2, size=shape)
+    addition1 = rng.uniform(-0.1, 0.1, size=shape)
+    rotation1 = np.deg2rad(rng.uniform(10, 80, size=shape))
+    x1_profile = multiplier1 * np.sin(rotation1 + x_angle) + addition1
+    X1 = np.broadcast_to(x1_profile, (num_images, image_size, image_size)).copy()
+
+    multiplier2 = rng.uniform(0.8, 1.2, size=shape)
+    addition2 = rng.uniform(-0.1, 0.1, size=shape)
+    rotation2 = np.deg2rad(rng.uniform(10, 80, size=shape))
+    x2_profile = multiplier2 * np.cos(rotation2 + y_angle) + addition2
+    X2 = np.broadcast_to(x2_profile, (num_images, image_size, image_size)).copy()
+
+    y = SYSTEM_PROCESS(X1, X2).astype(np.float32, copy=False)
+    X1 = X1.astype(np.float32, copy=False)
+    X2 = X2.astype(np.float32, copy=False)
     
     # Convert data to PyTorch tensors
-    X1 = torch.tensor(X1).unsqueeze(1)  # Add channel dimension
-    X2 = torch.tensor(X2).unsqueeze(1)  # Add channel dimension
-    y = torch.tensor(y).unsqueeze(1)    # Add channel dimension
+    X1 = torch.from_numpy(X1).unsqueeze(1)  # Add channel dimension
+    X2 = torch.from_numpy(X2).unsqueeze(1)  # Add channel dimension
+    y = torch.from_numpy(y).unsqueeze(1)    # Add channel dimension
     
     # Split into training and evaluation datasets
     X1_train = X1[:num_images_train]
