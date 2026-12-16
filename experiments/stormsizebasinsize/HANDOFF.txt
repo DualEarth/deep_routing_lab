@@ -1,0 +1,340 @@
+STORM SIZE, BASIN SIZE, AND OUTLET HYDROGRAPH FIDELITY
+Handoff for the next Codex instance | 2026-12-16
+
+1. START HERE
+
+Continue the Deep Routing Lab experiment on the larger machine. Establish
+the reproducible pilot baseline before designing additional runs. Read
+this file, manuscript/manuscript.tex, and science/05_buckingham_pi_and_metrics.md,
+science/07_spacing_and_transition.md, and science/08_matched_storm_shapes.md.
+The original request is in codex_prompt_20261215.txt in this project.
+Later decisions on spacing, figures, and writing are recorded here.
+
+Repository  https://github.com/DualEarth/deep_routing_lab.git
+Branch      stormsizebasinsize
+Baseline    06a5a3f6a332ab0c2582bd153fc919cacf9e3573
+Project     experiments/stormsizebasinsize/
+
+From a machine with access to the remote:
+
+    git clone --branch stormsizebasinsize https://github.com/DualEarth/deep_routing_lab.git
+    cd deep_routing_lab
+    git rev-parse HEAD
+
+Use the baseline commit for reproducing this snapshot. If the branch has
+advanced, inspect the newer work before starting development. The baseline
+commit includes the source, designs, tests, manuscript, and figures. The
+run outputs are outside Git. Transfer this text file and the optional
+stormsizebasinsize-baseline.tar.gz together (about 16 MiB). From the
+repository root:
+
+    tar -tzf /path/to/stormsizebasinsize-baseline.tar.gz
+    tar -xzf /path/to/stormsizebasinsize-baseline.tar.gz -C experiments/stormsizebasinsize
+
+Extract into a checkout without an existing results directory, or use a
+separate directory to preserve any runs already there. The archive places
+the baseline under results/. It contains the Gaussian and matched-shape
+run data recovered from the original simulations, plus a regenerated
+15 m sensitivity run and analysis JSON files. The exploratory pilot and
+legacy standalone outlet examples can be regenerated from their JSON
+designs. No external data are required for the synthetic baseline.
+
+Archive SHA-256:
+162a961dd6a55978266f5a0e21cf660c025dd0bdb7143b5861753ffeb8c3d39d
+
+2. SCIENTIFIC QUESTION AND METHODS
+
+How much outlet hydrograph fidelity is lost when precipitation averaging
+smooths a localized storm? Test whether dimensionless measures of storm
+size, intensity, basin size, and flashiness explain the loss. The motivation
+is precipitation products such as HRRR and Daymet. The pilot uses synthetic
+spatial averages and a shared physical model in each pair. It establishes
+forcing sensitivity in this setup. Product-specific and calibrated-model
+claims require a separate study.
+
+* Reference rain is constructed on a 10 m raster. The constructed products
+  are area-weighted means on square cells at the specified spacing, with
+  edge cells clipped to the domain. Both forcings are integrated onto the
+  same hydraulic cells with exact overlaps and a common grid origin.
+  Domain rainfall volume is conserved. The D8 basin's rain volume can
+  change when a coarse cell straddles its divide.
+* A seeded synthetic DEM is generated at 64 x 64 and trimmed to 54 x 54.
+  The diffusive-wave router uses SI units, 30 m hydraulic cells, 60 s
+  output intervals with adaptive substeps, and Manning n = 0.05 s m^-1/3.
+  It starts dry and uses open boundaries with a dry exterior, no inflow,
+  and no prescribed tailwater. The model has surface storage and flow.
+  Infiltration, sewers, and subsurface runoff are outside the pilot.
+* Select one cross section per terrain at the boundary cell draining the
+  largest D8 contributing area. Measure signed outward mass flux after
+  limiting on its exterior face, or on both exterior faces at a corner.
+  Multiply by face width and integrate across substeps to get the
+  interval-mean discharge in m^3/s. In the reference runs the outlet
+  accounted for a median 27.7% of domain boundary outflow. The cross
+  section is a reduction of the full surface-flow field, and the D8
+  mask can exchange water with the rest of the routed DEM.
+* Storms are stationary, anchored on the basin cell nearest the D8
+  centroid, with a 20-minute half-sine pulse. The observation window is
+  six hours including the event. For T_b, separately apply the same
+  time envelope at a uniform 50 mm/h peak over the D8 basin. Measure
+  the time from the rain pulse centroid to half of the six-hour outlet
+  volume. T_b depends on the forcing and window. Check residual storage
+  and recession before interpreting within-window volumes as totals.
+* Pair each reference hydrograph with its coarsened counterpart. NSE
+  is 1 - sum((Q_coarse - Q_ref)^2) / sum((Q_ref - mean(Q_ref))^2).
+  The aligned 30 m forcing equals the reference input to the 30 m
+  router. A 20 m product can redistribute water across a routing-cell
+  edge. Keep 30 m for tables and crossing summaries and omit its zero
+  loss from logarithmic fits. Check peak ratio, timing, outlet-volume
+  ratio, the three-hour sensitivity, and whole-domain mass balance.
+
+3. DIMENSIONLESS ANALYSIS
+
+The seven inputs, in manuscript matrix order, are effective storm length
+L_s, D8 contributing area A_b, precipitation spacing Delta, peak intensity
+I, storm duration T_s, basin response time T_b, and calibration peak I_0.
+Length and time give a rank-two dimensional matrix, so the reduced model
+has five independent groups. With L_b = sqrt(A_b), the basis is:
+
+    s   = L_s/L_b
+    r   = Delta/L_s
+    i   = I/I_0
+    f   = T_s/T_b
+    p_0 = I_0*T_b/L_b
+
+The grid-to-basin ratio Delta/L_b equals r*s. Over the domain D, with P
+the fine event-depth field, use the shape-independent effective area
+A_s = (integral_D P dA)^2 / integral_D P^2 dA and L_s = sqrt(A_s).
+A_s equals the area of a uniform patch with the same integrated depth
+and squared depth. L_s is distinct from the Gaussian generator width
+sigma. The identity A_s = 4*pi*sigma^2 applies to an untruncated circular
+Gaussian. Use computed L_s for all storm morphologies.
+
+B_Delta P is the coarse block mean before remapping. Define U_Delta as
+integral_D (P - B_Delta P)^2 dA / integral_D P^2 dA. It measures the
+fraction of squared rainfall removed by spatial averaging. The full
+composite in Section 2.4 appears before the shorthand:
+
+    X = (I/I_0) * (T_s/T_b) * (A_s/A_b)
+          * [integral_D (P - B_Delta P)^2 dA / integral_D P^2 dA]
+    X = i * f * s^2 * U_Delta
+
+X is a candidate interaction among permissible groups. Compare it with
+its components and with Delta/L_s and Delta/L_b. Keep the distinction
+between a fitted change in slope and the ratio at a selected NSE tolerance.
+The Ogden and Julien (1994) comparison uses the same basin-length
+convention. Their storm length comes from radar covariance, while L_s here
+measures event-depth concentration. Their (1993) equilibrium time and the
+calibration-event lag quantify different parts of the response. References
+are in manuscript/references.bib. The local 1994 paper is in science/.
+
+4. BASELINE DESIGN AND CHECKPOINT RESULTS
+
+sweep.json is the active Gaussian design. Seeds 7, 18, 29, 42, 71, 97,
+generator widths 45, 90, 150, 270 m, and intensities 25, 50, 75, 100 mm/h
+give 96 reference events. Every event uses 29 spacings from 20 to 300 m
+in 10 m increments, giving 2,784 pairs. Figure 3 uses that same color
+scale and shows reference, 100 m, and 300 m rain maps. The 250 m result
+is one ordinary sweep step. The 500 m result belongs to an earlier
+design. Figure 3 depicts the 45 m width cases for terrain 97 at 100 mm/h
+and terrain 7 at 25 mm/h. Table 1 takes all its rows from the sweep CSV.
+
+storm_shapes.json matches the Gaussian controls on seeds 7, 18, 42, 97,
+width settings 45 and 90 m, and 50 mm/h. There are eight reference events
+and 232 pairs per family, including the reused Gaussian controls. The
+tapered disk, elongated band, and two separated cores are matched on
+effective length, sampled peak intensity, storm center, and pulse.
+Reference rainfall volume varies across shapes. The band and core pair
+share a 35-degree orientation. The primary fit uses 40-300 m and the
+sensitivity includes 20 m. Neither fit uses the exact 30 m identity.
+
+routing_sensitivity.json compares 15 m routing and 5 m reference rain
+with the base workflow. It redelineates the outlet and uses four events
+at six selected precipitation spacings up to 200 m (24 pairs). Differences
+include the changed basin, storm anchor, and measured face. Treat this as
+a workflow sensitivity check.
+
+Checkpoint values for the 20-300 m result:
+
+* Gaussian median NSE is 0.93268 at 200 m and 0.81073 at 300 m.
+  Fifty-eight of 96 events have NSE < 0.90 at 300 m. For a persistent
+  crossing, bracket the last sampled spacing at or above the target and
+  the next spacing. The median first failure for these 58 events is
+  210 m and the median Delta/L_s at failure is 0.66 (IQR 0.63-0.89).
+  The other 38 events are right-censored at this tolerance. The Gaussian
+  maximum absolute water-balance residual is 3.87e-11 m^3.
+* For 40-300 m Gaussian cases, the training-fold bends range from
+  0.47 to 0.52. Held-out log10(1 - NSE) RMSE is 0.319 for the broken
+  line and 0.349 for the straight line. Including the nonidentity 20 m
+  case gives fold bends of 0.29-0.49 and errors of 0.324 and 0.368.
+  Over all nonidentity spacings, Spearman rho is approximately 0.945
+  for both Delta/L_s and U_Delta, 0.663 for Delta/L_b, and 0.495 for X.
+* At 40-300 m, fitted bends range from 0.73-0.84 for the matched
+  Gaussian subset, 0.70-0.84 for the disk, 0.60-0.66 for the band,
+  and 0.47-0.76 for the two cores. The earlier 0.30 candidate still
+  improves prediction over a straight line for these three non-Gaussian
+  families. Its location is sensitive to the fitted spacing range and
+  the storm sample. Treat the folds as descriptive and test any proposed
+  transferable threshold on new terrains.
+
+5. ENVIRONMENT AND REPRODUCTION
+
+The simulations run on the NumPy CPU router. More CPU workers help when
+there are more independent terrains. Allocating a GPU alone does not
+accelerate the current experiment. Set up an isolated environment and
+install the checkout in editable mode. From the repository root:
+
+    python3 -m venv .venv
+    source .venv/bin/activate
+    python -m pip install -e '.[test]'
+    python -c 'import drl; from drl import create_router; print(drl.__file__)'
+    python -m pytest -q tests experiments/stormsizebasinsize/test_pilot.py
+
+The import should resolve to this checkout's src/drl/__init__.py. If
+create_router cannot be imported, check the interpreter and editable
+installation for a stale package. Use the same interpreter for all runs.
+Python 3.12.4 was used on the original machine. The archived main runs
+record NumPy 2.3.5, SciPy 1.18.1, and PySheds 0.5. The repo requires
+NumPy <2.4 because PySheds 0.5 uses np.in1d. Pin the recorded versions
+for close reproduction where available. Capture actual versions on the
+new machine, and compare numerically if the platform or versions change.
+The pytest command passed 39 tests on the source machine while
+preparing this handoff.
+The baseline YAML digest recorded by the runner is
+62985200540f3a86c1a9c758ca742d03720f688f38496381e5a2012dc001205e.
+
+From the experiment directory, use these commands to regenerate the
+baseline when the archive is unavailable. Choose a fresh output checkout
+if preserving current results. --workers sets the process count, and can
+be lowered to fit the machine's allocation.
+
+    cd experiments/stormsizebasinsize
+    export MPLBACKEND=Agg
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
+    python run_pilot.py --design sweep.json --output results/sweep --workers 6
+    python run_pilot.py --design routing_sensitivity.json --output results/routing_sensitivity --workers 2
+    for shape in disk band two_cores; do
+        python run_pilot.py --design storm_shapes.json --storm-shape "$shape" \
+          --output "results/storm_shapes/$shape" --workers 4
+    done
+
+After extracting or running the baseline, rebuild manuscript analysis
+from the same directory:
+
+    python analyze_sweep.py
+    python plot_results.py --outlet-sweep
+    python analyze_storm_shapes.py
+
+The tracked cross-section image can be regenerated with the original pilot.
+Use a separate directory for that legacy run so it cannot be mistaken for
+the current manuscript's 20-300 m sweep:
+
+    python run_pilot.py --design pilot.json --output results/legacy_pilot --workers 3
+    python plot_results.py --results results/legacy_pilot --output figures/legacy_pilot
+
+That plotting command generates cross_section.png inside figures/legacy_pilot.
+The tracked manuscript copy is figures/cross_section.png. The latter shares
+the same terrain 7 and 30 m boundary section.
+
+6. CODE AND ARTIFACTS
+
+* run_pilot.py holds the project-specific design and forcing, conservative
+  rainfall projection, paired run loop, metrics, and provenance.
+  --config defaults to the repo's config/config.yaml. --design and
+  --output can point to new paths. Without --design the runner selects
+  the historical pilot.json.
+* Core reusable code is in src/drl/dem_generator.py, catchment.py,
+  cross_section.py, overland_router.py, routing_numerics.py,
+  routing_physics.py, and rain_generator.py. Reuse the existing API.
+  create_router("diffusive", ..., cross_section=section) exposes
+  router.section_discharge without requiring changes to callers that
+  consume routed depth arrays. Training and inference are separate.
+* Each design run writes metrics.csv, half_window_nse.csv, summary.json,
+  run_config.json, and hydrographs.npz under its output directory.
+  The CSV holds one row per seed x width x intensity x spacing.
+  The NPZ indexes time_min (interval midpoints), dem_{seed}, mask_{seed},
+  outlet_{seed}, calibration_{seed}, reference_rain_{seed}_{sigma}
+  (fine unit-peak field), rain_{seed}_{sigma} (mapped unit-peak field),
+  true_{seed}_{sigma}_{intensity}, and
+  coarse_{seed}_{sigma}_{intensity}_{spacing}. The last two are in m^3/s.
+* analyze_sweep.py makes transition.json, the spacing response, the
+  terrain panels, and manuscript/spacing_rows.tex. The latter supplies
+  Table 1. It accepts --results, --sensitivity, --figures and --table.
+  plot_results.py --outlet-sweep draws Figures 2 and 3 from results/sweep.
+  analyze_storm_shapes.py reads results/sweep and results/storm_shapes
+  and produces comparison.json and Figures 6 and 7. Figure 1 is the
+  cross section, Figure 4 the spacing response, Figure 5 the terrains.
+  Some plot selections and fit spacings are specific to the pilot.
+  Point new studies at isolated outputs before changing those defaults.
+* Keep experiment code and outputs in this project directory. Record
+  one development note per major step in development/ and scientific
+  assumptions, decisions, and open questions in science/. The original
+  code audit is development/01_repository_audit.md. Treat historical
+  values there and in early science notes as descriptions of those runs.
+
+7. MANUSCRIPT
+
+Keep Introduction, Discussion, and Conclusion blank until instructed
+otherwise. Update Methods and Results as evidence changes. Use BibTeX.
+Present the chosen analysis directly, including its physical spacings
+and sample counts. Avoid labels such as "dense spacing" and prose about
+how the team arrived at the final design. Section 2.4 defines all seven
+inputs before the matrix and displays the expanded, labeled X before
+its shorthand. Computational reducibility is a useful organizing idea
+for both the manuscript and educational material. Show what is retained
+and lost when reducing a rainfall field to an effective size and a
+routed flow field to a hydrograph at one cross section. Evaluate those
+reductions against the full simulated fields and actual outlet fluxes.
+
+After updating results, verify the table, figure legends and limits,
+sample counts, citations, and prose against the new artifacts. Build in
+manuscript/ with a TeX installation providing pdflatex and bibtex:
+
+    cd manuscript
+    pdflatex -halt-on-error manuscript.tex
+    bibtex manuscript
+    pdflatex -halt-on-error manuscript.tex
+    pdflatex -halt-on-error manuscript.tex
+    cp manuscript.pdf storm_size-resolution_basin_size.pdf
+    cmp manuscript.pdf storm_size-resolution_basin_size.pdf
+
+Those are the two publication copies to refresh. A couple of extra
+PDF files in the baseline checkout are incidental copies. Check the
+PDF log for unresolved refs and overfull boxes, and render and inspect
+the changed pages. Use relative paths and keep generated TeX build
+intermediates out of version control.
+
+8. EXPANDING ON A LARGER MACHINE
+
+Start with a separate small repeat of the baseline or inspect the
+archived run and repeat the checks above. Preserve that baseline. Then
+design a new run with more independent terrains and vary storm
+location relative to the outlet and D8 divides, morphology, grid-origin
+offset, and duration. Consider a subset at finer routing resolution
+and longer observation windows, especially for sharp fronts and
+hydrographs with material recession at six hours. The current runner
+varies width and intensity within a terrain, and duration is a
+per-design constant. New placements, moving storms, and coarse-grid
+offsets need explicit experimental design and code support. If intensity
+and effective area are matched across shapes, examine rainfall volume
+differences as a separate factor.
+
+Keep terrain groups intact in train/validation splits and uncertainty
+estimates. Nest paired resolutions under the same reference event. Use
+the simple grid-to-storm and unresolved-rainfall predictors as checks
+on whether extra terms in X improve out-of-terrain performance. Record
+NSE tolerance crossings with censoring and report the range of fitted
+bends separately. Vary temporal averaging separately before drawing
+conclusions about real precipitation products.
+
+For long runs, benchmark elapsed time, memory, and disk on a few seeds.
+The runner assigns one job per seed and currently holds completed
+batches in memory until it writes the aggregate files. It has no
+checkpoint/restart option. For larger studies, shard nonoverlapping
+terrain lists into separate design files and output paths. Record the
+Git SHA, design, config digest, and software versions per shard. Verify
+unique paired keys, complete coverage, and consistent time axes before
+combining CSV/NPZ data and recalculating the summaries. Compare the
+serialized version of a shared reference before reusing it in a new
+spacing batch. Confirm the exact grid alignment identity, per-pair
+rainfall conservation, boundary and storage accounting, and stable
+outlet selection before scaling up.
