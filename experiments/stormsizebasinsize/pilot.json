@@ -1,0 +1,9 @@
+{
+  "terrain_seeds": [7, 18, 97],
+  "storm_sigma_m": [45, 90, 150, 270],
+  "intensity_mm_h": [25, 50, 75, 100],
+  "spacing_m": [50, 100, 250, 500],
+  "duration_min": 20,
+  "window_min": 360,
+  "calibration_mm_h": 50
+}

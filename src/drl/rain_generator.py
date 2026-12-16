@@ -22,6 +22,11 @@ DIRECTIONS_8 = [
 ]
 
 
+def gaussian_rainfall(distance_squared, intensity, sigma):
+    """Rainfall rate at a given squared distance from a Gaussian storm center."""
+    return intensity * np.exp(-distance_squared / (2 * sigma**2))
+
+
 class RainfallSimulator:
     """Generate a moving Gaussian pulse or flat rain band on a DEM grid."""
 
@@ -109,7 +114,7 @@ class RainfallSimulator:
 
             if self.storm_shape == "blob":
                 distance_sq = (yy - yt) ** 2 + (xx - xt) ** 2
-                rainfall[t] = intensity * np.exp(-distance_sq / (2 * sigma ** 2))
+                rainfall[t] = gaussian_rainfall(distance_sq, intensity, sigma)
             else:
                 proj_parallel = (yy - yt) * dy + (xx - xt) * dx
                 proj_perp = (yy - yt) * (-dx) + (xx - xt) * dy

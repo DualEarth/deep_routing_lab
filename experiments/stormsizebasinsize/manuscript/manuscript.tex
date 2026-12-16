@@ -1,0 +1,418 @@
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=0.85in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,graphicx,booktabs,float}
+\usepackage[expansion=false]{microtype}
+\usepackage[round,authoryear]{natbib}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Storm resolution and outlet hydrograph fidelity in synthetic basins}}
+\title{Storm resolution and outlet hydrograph fidelity in synthetic basins}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\section{Introduction}
+\section{Methods}
+
+\subsection{Rainfall and routing}
+
+A stationary storm was centered on the cell nearest the centroid of
+each terrain's largest boundary-draining basin. Gaussian widths were
+45, 90, 150, and 270 m and peak intensities were 25, 50, 75, and
+100 mm\,h$^{-1}$. A 20-minute half-sine set the time profile. The six
+terrains yielded 96 reference events. Each event was also routed with
+precipitation averaged on grids spaced from 20 to 300 m in 10 m
+increments.
+
+Rainfall was sampled on a 10 m grid. We calculated area-weighted means
+on square precipitation cells, clipping edge cells to the domain.
+Both the reference field and the block means were integrated over
+each hydraulic cell. The grids shared an origin and each precipitation
+field preserved the domain rainfall volume at every step. A 20 m
+precipitation cell can straddle a hydraulic-cell edge. At 30 m the
+aligned precipitation averages equal the reference values supplied
+to the router.
+
+The diffusive-wave solver used a $54\times54$ grid with 30 m cells,
+60 s output intervals, and Manning roughness $0.05$ s\,m$^{-1/3}$.
+Simulations began dry and ran for six hours. Rain entered as a
+surface source in m\,s$^{-1}$. The simulation has no infiltration or
+subsurface flow.
+
+\subsection{Outlet discharge}
+
+The D8 graph identified the terminal edge cell with the largest
+contributing area $A_b$ on each terrain. One exterior face forms the
+section (Figure~\ref{fig:section}), or two adjoining faces where the outlet is at a corner.
+The routed hydrograph is the interval mean
+\[
+ Q_k = \frac{\Delta x}{\Delta t}
+       \sum_{j\in k}\delta t_j\sum_{e\in\Gamma}q_{e,j}^{\mathrm{out}},
+\]
+where $q_{e,j}^{\mathrm{out}}$ is the signed outward unit-width mass
+flux after limiting, $\Gamma$ is the section, and $\delta t_j$ is
+the adaptive substep. The open boundary allows discharge into a
+dry exterior with no prescribed tailwater or inflow. Interior water
+storage and exchange across D8 divides remain possible on the
+original DEM. The section measures a local reduction of the surface
+flow field and can account for only part of the domain outflow.
+
+For a basin response time $T_b$, an independent reference event
+applied a uniform 50 mm\,h$^{-1}$ peak pulse across the D8 mask with
+the same duration and time envelope. We subtracted the centroid
+time of the rain pulse from the time at which half the
+six-hour section volume had passed. Smaller $T_b$ indicates a
+faster response under this common forcing. For a resolution check on
+two terrains, we interpolated elevations to 15 m, redelineated the
+outlet, and sampled reference rain at 5 m. Four events were compared
+at six precipitation spacings.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\linewidth]{../figures/cross_section.png}
+\caption{Example cross section on terrain 7. The orange line outlines
+the largest boundary-draining D8 area. The inset expands the marked
+neighborhood and shows the 30 m outlet cell, the measured exterior
+face in magenta, and the outward flux direction.}
+\label{fig:section}
+\end{figure}
+
+\subsection{Storm length and the effect of averaging}
+
+Let $P(\boldsymbol{x})$ be the event depth over the fine-grid domain
+$D$. Define an effective area and its equivalent square side
+\[
+ A_s=\frac{\left(\int_D P\,\mathrm{d}A\right)^2}
+             {\int_D P^2\,\mathrm{d}A},
+ \qquad L_s=\sqrt{A_s}.
+\]
+The area is the size of a uniform patch having the same integral and
+quadratic integral as the measured field. It recovers the footprint
+area for a uniform patch and equals $4\pi\sigma^2$ for an untruncated
+circular Gaussian. Multiplying all depths by a common factor leaves
+$L_s$ unchanged. Fields with equal $L_s$ can differ in orientation,
+core separation, and travel across the basin.
+
+On four terrains, a tapered disk, a 4:1 elliptical band, and two
+separated tapered cores shared the 50 mm\,h$^{-1}$ Gaussian events'
+center, duration, and effective lengths at $\sigma=45$ and 90 m.
+The band and core pair were oriented $35^\circ$ from the grid's
+eastward axis. Each shape yielded eight events. Total rain volume was
+free to vary across shapes with the same peak intensity and $L_s$.
+
+Writing $B_\Delta P$ for the coarse-cell means on $D$, define
+\[
+ U_\Delta=\frac{\int_D (P-B_\Delta P)^2\,\mathrm{d}A}
+                 {\int_D P^2\,\mathrm{d}A}
+          =1-\frac{\int_D (B_\Delta P)^2\,\mathrm{d}A}{\int_D P^2\,\mathrm{d}A}.
+\]
+The equality follows because the residual integrates to zero in each
+block. $U_\Delta$ measures the fraction of the field's squared magnitude
+removed by coarse averaging. It can distinguish fields
+with equal effective areas and different internal structure or grid
+alignment. The calculation precedes projection back to the routing grid.
+For these stationary pulses the common time envelope cancels from both
+diagnostics. For a moving storm, event depth describes the footprint of
+the track. An interval-by-interval analysis would separately measure
+the scale and loss of the moving cores.
+
+For a smooth field resolved by square blocks, a local linear expansion
+gives a within-block mean squared residual of
+$\Delta^2|\nabla P|^2/12$ to leading order. Away from clipped edges this
+yields
+\[
+ U_\Delta \simeq \frac{\Delta^2}{12}
+          \frac{\int_D |\nabla P|^2\,\mathrm{d}A}{\int_D P^2\,\mathrm{d}A}.
+\]
+The gradient term explains why two storms with the same effective area
+can lose different amounts of detail. For an untruncated circular
+Gaussian the ratio of integrals is $1/\sigma^2$. This approximation
+describes the smooth, well-resolved limit of the rainfall field. It
+supplies no abrupt threshold for the outlet hydrograph.
+
+\subsection{Dimensionless analysis}
+
+The effective storm length $L_s$ is the square root of the effective
+rainfall area $A_s$, and $A_b$ is the D8 contributing area at the outlet.
+The precipitation grid spacing $\Delta$ is the nominal side length of
+the averaging cells. The storm has peak rainfall intensity $I$ and
+duration $T_s$. The basin response time $T_b$ is the lag from the
+centroid of the calibration pulse to the passage of half the six-hour
+outlet volume. The calibration pulse has a peak intensity $I_0$ of
+50 mm\,h$^{-1}$.
+
+Following \citet{buckingham}, the dimension-exponent matrix for these
+seven inputs is
+\[
+\begin{array}{c|rrrrrrr}
+ &L_s&A_b&\Delta&I&T_s&T_b&I_0\\ \hline
+ L&1&2&1&1&0&0&1\\
+ T&0&0&0&-1&1&1&-1
+\end{array}.
+\]
+The matrix has rank two. With $A_b$ and $T_b$ as repeating variables,
+each remaining variable $z$ of dimension $L^aT^b$ gives
+$z A_b^{-a/2} T_b^{-b}$. An equivalent independent basis is
+\[
+s=\frac{L_s}{L_b},\quad
+r=\frac{\Delta}{L_s},\quad i=\frac{I}{I_0},\quad
+f=\frac{T_s}{T_b},\quad p_0=\frac{I_0 T_b}{\sqrt{A_b}}.
+\]
+Here $L_b=\sqrt{A_b}$. The direct basin-resolution ratio is
+$\Delta/L_b=rs$, so it can replace either $r$ or $s$ in the basis.
+The analysis treats terrain shape, grid alignment and hydraulic closure
+as conditions on the response. Additional dimensional controls from
+the full model would yield additional groups. For example, product
+time support $\Delta t_p$ gives $\Delta t_p/T_b$. The dimensionless
+hydrograph efficiency is an output group, and $U_\Delta$ is an
+additional dimensionless diagnostic of the supplied field and averaging
+operator. We tested a composite that multiplies four ratios.
+\[
+ X =
+ \underbrace{\frac{I}{I_0}}_{\substack{\text{peak intensity}\\\text{relative to calibration}}}
+ \times
+ \underbrace{\frac{T_s}{T_b}}_{\substack{\text{storm duration}\\\text{relative to basin response time}}}
+ \times
+ \underbrace{\frac{A_s}{A_b}}_{\substack{\text{effective storm area}\\\text{relative to basin area}}}
+ \times
+ \underbrace{\frac{\int_D (P-B_\Delta P)^2\,\mathrm{d}A}
+                  {\int_D P^2\,\mathrm{d}A}}_{\substack{\text{fraction of squared rainfall}\\
+                                                       \text{removed by averaging}}}.
+\]
+In compact form, $X=i f\,s^2 U_\Delta$. The product tests whether unresolved rainfall
+matters more for intense events whose duration is long relative to
+the basin response. Buckingham's theorem permits a family of such
+interactions. We evaluate this one against its separate components.
+
+\subsection{Comparison with the Ogden--Julien framework}
+
+\citet{ogden1994} distinguished the footprint of a precipitation grid
+relative to storm structure from its footprint relative to a watershed.
+They evaluated a radar-derived convective event with CASC2D, using
+1--8 km forcing on 32 and 121 km$^2$ basins. Their storm length of
+2.3 km came from exponential covariance fits to 27 radar scans.
+That length measures how quickly spatial similarity decays. Our
+effective area measures how concentrated the event water is over a
+domain. Consequently $\Delta/L_s$ is analogous to their
+storm-smearing ratio under a different storm-length convention.
+Their basin denominator and ours both use the square root of area.
+
+Their analysis compared peak discharge, runoff volume, and basin rainfall
+with the finest radar forcing across storm--basin placements. In runs
+without infiltration, basin rainfall became more sensitive once grid
+spacing exceeded about 0.4 times basin length. Our analogous diagnostic
+is the volume of rain within the contributing D8 mask. A coarse cell
+that straddles the divide can redistribute rain while conserving the
+domain total.
+
+The earlier \citet{ogden1993} duration-to-equilibrium ratio motivates
+including a response timescale. Their equilibrium time and our
+calibration-event median-flow lag measure different points in the
+response. Peak discharge and outlet volume retain the earlier
+diagnostics alongside a score for the full hydrograph.
+
+\subsection{Hydrograph fidelity}
+
+We evaluated the paired outlet series with Nash--Sutcliffe
+efficiency~\citep{nash},
+\[
+\mathrm{NSE}
+ = 1 - \frac{\sum_k (Q_{\mathrm{c},k}-Q_{\mathrm{t},k})^2}
+                {\sum_k (Q_{\mathrm{t},k}-\overline{Q}_{\mathrm{t}})^2},
+\]
+over six hours. We compared $1-\mathrm{NSE}$ against the grid-to-storm
+and grid-to-basin ratios, $U_\Delta$, and $X$. The observations share
+terrains and reference hydrographs. A persistent crossing falls between
+the last spacing at or above a chosen NSE and the next sampled spacing.
+Events still at or above the target at 300 m were right-censored. We used
+0.90 as the main target and also evaluated 0.95 and 0.80.
+
+For each predictor, we compared straight and continuous broken lines
+on log--log axes, estimating the bend on the training terrains and
+scoring root mean squared error on the held-out terrain. Structural
+zeros at 30 m and any other zero losses were excluded from these fits.
+For the matched shapes, we also fixed the bend at $\Delta/L_s=0.30$.
+The primary comparison used 40--300 m, with a sensitivity fit that
+included 20 m.
+
+\section{Results}
+
+\subsection{Outlet response to precipitation spacing}
+
+Contributing areas ranged from 0.149 to 0.294 km$^2$ and response
+times from 24.1 to 70.5 minutes (Figure~\ref{fig:sweep_terrains}).
+The outlet captured a median 27.7\% of domain outflow under reference
+rainfall, with a range of 0.6--87.5\%. The maximum water balance
+residual across the 2,784 pairs was below $4\times10^{-11}$ m$^3$.
+
+Median NSE fell from 0.933 at 200 m to 0.811 at 300 m
+(Table~\ref{tab:spacing}). At 300 m, terrain medians ranged from
+0.242 to 0.941. From the smallest to the largest storm-width class,
+median NSE at 300 m was $-0.012$, 0.666, 0.888, and 0.974.
+
+\begin{table}[!t]
+\centering
+\caption{Outlet hydrograph fidelity for the 96 Gaussian events at each
+precipitation spacing. The NSE interval spans the 25th to 75th
+percentiles. The peak ratio is the constructed peak divided by the
+reference peak.}
+\label{tab:spacing}
+\small
+\renewcommand{\arraystretch}{0.91}
+\begin{tabular}{@{}r r c r r@{}}
+\toprule
+Spacing (m) & Median NSE & NSE interval & Median peak ratio & NSE $<0.90$ (of 96)\\
+\midrule
+\input{spacing_rows}
+\end{tabular}
+\end{table}
+
+\subsection{Grid spacing relative to storm and basin size}
+
+Across the nonidentity spacings, Spearman correlations with
+$1-\mathrm{NSE}$ were 0.945 for $\Delta/L_s$, 0.945 for
+$U_\Delta$, 0.663 for $\Delta/L_b$, and 0.495 for $X$
+(Figure~\ref{fig:ratios}). At 300 m the median rain volume within
+the contributing basin fell to 88.4\% of its reference value
+(range 64.9--99.6\%), while the domain total was conserved.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{../figures/scale_and_efficiency.png}
+\caption{Hydrograph loss against the grid-to-storm ratio, unresolved
+rainfall fraction, grid-to-basin ratio, and composite index.
+Colors give precipitation spacing and dashed lines mark NSE 0.90.
+The aligned 30 m case coincides with the reference and has zero loss.}
+\label{fig:ratios}
+\end{figure}
+
+At 300 m the peak on terrain 97 was 23\% of the reference peak
+and arrived 16 minutes later (Figure~\ref{fig:examples}). On terrain 7,
+the peak was 42\% higher than the reference and arrived 176 minutes
+earlier. Averaging spread rain across the D8 divides on both
+terrains and brought rain closer to the terrain 7 outlet.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\linewidth]{../figures/outlet_examples.png}
+\caption{Peak rain and outlet discharge on two terrains. The maps show
+reference, 100 m, and 300 m precipitation on the routing grid, with a
+shared nonlinear color scale within each row. Orange outlines mark the
+D8 basins and magenta dots locate the outlet sections. The colored
+hydrographs span 20--300 m in 10 m increments. The dark reference
+curve coincides with the 30 m curve.}
+\label{fig:examples}
+\end{figure}
+
+\subsection{Changes in hydrograph fidelity with spacing}
+
+Median NSE generally fell with increasing spacing
+(Table~\ref{tab:spacing} and Figure~\ref{fig:sweep}). Some events
+recovered at a larger spacing as block boundaries shifted relative
+to the storm and drainage network.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.93\linewidth]{../figures/spacing_sweep.png}
+\caption{Left, median NSE and interquartile
+range across six terrains and four intensities for each storm width.
+The vertical dotted line marks the exact 30 m identity. Right,
+positive loss versus the grid-to-storm ratio, with a pooled
+broken line and its fitted bend. Horizontal dashed lines mark
+NSE 0.90 in both panels.}
+\label{fig:sweep}
+\end{figure}
+
+Fifty-eight of the 96 events crossed persistently below NSE 0.90
+within the sampled range. Among those events, the median first
+failure was at 210 m and the median $\Delta/L_s$ at each event's
+first failure was 0.66 (interquartile range 0.63--0.89). From the
+smallest to the largest storm-width class, 24, 20, 14, and zero of
+24 events per class crossed that threshold. For NSE 0.95 and 0.80,
+the respective counts were 71 and 48, and the median first-failure
+ratios were 0.63 and 0.97.
+
+The held-out terrain comparison favored the broken line for
+$\Delta/L_s$. Its mean error was 0.324 log$_{10}$ units, compared
+with 0.368 for the straight line. Training-fold bends fell between
+0.29 and 0.49. The estimated log--log slopes decreased from
+3.60--3.87 below the bend to 1.88--2.44 above it. Broken-line errors
+for $U_\Delta$, $\Delta/L_b$, and $X$ were 0.330, 0.773, and 0.912,
+respectively. Using only the 40--300 m cases placed the bend at
+0.47--0.52, with errors of 0.319 for the broken line and 0.349 for
+the straight line.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.83\linewidth]{../figures/sweep_terrains.png}
+\caption{The six synthetic terrains and their selected outlets. The same elevation
+scale applies to all panels. Gold outlines show the selected D8
+basins and magenta dots locate their measured boundary faces.}
+\label{fig:sweep_terrains}
+\end{figure}
+
+The workflow sensitivity check at 15 m gave a median absolute
+paired NSE difference of 0.007 and a maximum of 0.204 across
+24 comparisons. At 200 m, the 45 m generator-width storm
+on terrain 97 scored 0.899 on the 30 m workflow and 0.952
+on the 15 m workflow. Terrain 18 gave 0.147 and $-0.057$ for
+that same width and spacing. These differences show how the
+placement and size of a grid-scale outlet condition the
+crossing at a fixed rainfall support.
+
+\subsection{Storm shape and the fitted bend}
+
+The grid-to-storm ratio ordered losses across all four matched
+families (Spearman $\rho=0.86$--0.90 at 40--300 m). The fitted
+bends ranged from 0.73 to 0.84 for the Gaussian controls, 0.70 to
+0.84 for the disk, 0.60 to 0.66 for the band, and 0.47 to 0.76
+for the two cores (Figures~\ref{fig:shape-bends} and
+\ref{fig:shape-validation}). When the 20 m cases were included,
+the smallest fitted bend across all shapes and folds was 0.44.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{../figures/storm_shape_bends.png}
+\caption{Top, 10 m peak-rainfall fields on terrain 18 standardized to
+the effective length of the smaller Gaussian control. Bottom,
+hydrograph loss for the matched 40--300 m cases. Colored curves
+show pooled broken-line fits. Grey dashed lines mark 0.30, and
+colored dotted lines locate each pooled bend.}
+\label{fig:shape-bends}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\linewidth]{../figures/storm_shape_validation.png}
+\caption{Left, one estimated bend per training fold. Right,
+mean held-out log-loss RMSE for the three model forms. Both panels
+use the matched 40--300 m cases.}
+\label{fig:shape-validation}
+\end{figure}
+
+Fixing the bend at 0.30 reduced mean held-out RMSE for the three
+non-Gaussian shapes by 0.007--0.017 log$_{10}$ units relative to a
+straight line. A freely fitted bend gave the largest improvement for
+the band, from 0.323 to 0.287. For the two-core storms the fixed and
+freely fitted bends gave nearly identical errors (0.341 and 0.342).
+
+At 300 m the median constructed-to-reference peak ratio was
+0.513 for the Gaussian controls, 0.606 for the disk, 0.612 for
+the band, and 0.574 for two cores. Eight, seven, eight, and eight
+of eight events in each family, respectively, crossed below NSE
+0.90 and stayed below through 300 m. Relative to the Gaussian
+controls, median reference rain volumes were 1.89 for the disk,
+1.17 for the band, and 1.16 for the core pair.
+
+\section{Discussion}
+\section{Conclusion}
+
+\begingroup
+\small
+\setlength{\bibsep}{3pt}
+\bibliographystyle{plainnat}
+\bibliography{references}
+\endgroup
+\end{document}

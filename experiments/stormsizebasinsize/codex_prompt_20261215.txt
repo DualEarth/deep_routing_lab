@@ -1,0 +1,38 @@
+
+########################################################################################
+Few things to consider. 
+
+put the references in a bibtex. 
+
+I want a bit more theoretical development, including a more in-depth comparison with the ogden and julien method.
+
+Not all storms will be gaussian, so we need a charactaristic that won't be specific to this, it should be more generally the storm scale. 
+
+Does deep routing lab use actual units, like meters? 
+
+we can try to add more intervals for the precipitation spacing, please. maybe 50m, 100m, 250m, 500m
+
+then use four storm widths, and four intensities, in this preliminary test.
+
+let's add a cross section example figure. you can take this from one of the example terrains.
+
+########################################################################################
+I have checked out a new branch called stormsizebasinsize. I want to use deep routing lab to conduct a science experiment. please review all the code in the repository before embarking on the science experiment. I want as best as possible to use the code as it exists. if you need to develop new code to carry out this experiment, that is totally fine. just please develop minimally, and use the existing codebase style and structure. 
+
+Here is the science experiment:
+I want to test a dimensionless number to relate storm size and intensity to basin size and flashiness. Particularly in terms of what resolution a precipitation product can actually produce. So, you can imagine a very small and intense storm that creates a very local response, but the precipitation product that drives a hydrology model is coarser than the storm, so it smooths it out, eliminating the main runoff response. So, we want to have "true" precipitation and "constructed" precipitation in this experiment. we want to define locations of single point runoff measurement at the outlet of catchments, and we'll use these as diagnostic locations. But, we know that the true runoff comes from the terrain router, so the "streamflow" is only representing a small portion (reduced dimension) of the runoff signal. you'll have to develop some source code capabilities to generate a cross section and measure flow through that cross section. we'll only want one cross section per terrain that we measure flow through, and it should be the single location with the biggest drainage are in the terrain. make sure the boundary conditions for this terrain are free flowing, so we don't get any backwater at the boundary. 
+
+I want a formal buckingham pi analysis to get the appropriate dimensionless number. please work that out.
+
+when we have all the developments, we are going to generate a bunch of runs and scenarios. but we might do that on a bigger machine, so for this development stage, just keep any experimentation minor. I still want you to go through the experiment, but just do only like 20-50 samples. 
+
+
+in the end, we want a representation of the dimensionless number's influence on the explainability of the hydrograph through the diagnostic point. we are testing the hypothesis that streamflow explainability (the ability to get a good efficiency metric from a rainfall-runoff model) is influenced by small local storms that aren't included in the precipitation products, like HRRR or DAYMET. 
+
+Let's create a sub-directory called "experiments", and in there we have another single directory for each project. this project will be called stormsizebasinsize. Use this directory for everything that doesn't belong in the main code. these are scripts to do science-specific processing, formatting, figures, manuscript development, etx.
+
+please create a manuscript sub-directory of stormsizebasinsize and begin writing the methods and results section for this paper. please leave the introduction, discussion, conclusion sections blank. but, I want you to continually update the latex file and render it, so i can see progress, as you work.
+
+Please continue with any and all development that we'll need for this experiment. If there is something that I've left out in the instructions that needs to be done, go for it. Create a development document explaining each step that you are working on, why it is needed, how it will impact the overall codebase. these can go in the experiments/stormsizebasinsize/development directory. one document for each major development step.
+
+Please keep a record of all specific scientific assumtions going on during this whole experiment in this directory: scieexperimentsnce/stormsizebasinsize/science. You'll have one document for anything like flow through a cross section, a new numerical assumption, the storm types you'll develop. the scaling of storms for the precipitation product. any other scientific developments, assumptions, open questions, etc.

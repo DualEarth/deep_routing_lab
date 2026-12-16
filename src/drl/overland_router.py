@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from .cross_section import BoundaryCrossSection
 from .routing_numerics import (
     assemble_saint_venant_fluxes,
     assemble_scalar_fluxes,
@@ -47,7 +48,13 @@ class BaseOverlandRouter(ABC):
 
     name = "base"
 
-    def __init__(self, dem: np.ndarray, config_path: str | Path):
+    def __init__(
+        self,
+        dem: np.ndarray,
+        config_path: str | Path,
+        *,
+        cross_section: BoundaryCrossSection | None = None,
+    ):
         self.dem = np.asarray(dem, dtype=np.float64)
         if self.dem.ndim != 2 or not np.isfinite(self.dem).all():
             raise ValueError("dem must be a finite two-dimensional array")
@@ -70,6 +77,9 @@ class BaseOverlandRouter(ABC):
         if self.boundary not in {"open", "closed"}:
             raise ValueError("boundary must be 'open' or 'closed'")
 
+        if cross_section is not None and cross_section.shape != self.dem.shape:
+            raise ValueError("cross section must match the DEM shape")
+        self.cross_section = cross_section
         self.reset()
 
     @abstractmethod
@@ -77,6 +87,14 @@ class BaseOverlandRouter(ABC):
         """Reset the router state to a dry surface."""
         self.h_over_time: list[np.ndarray] = []
         self.total_boundary_outflow = 0.0  # m³ since the last reset
+        self.section_volume = 0.0  # net m³ since the last reset
+        self.section_discharge: list[float] = []  # interval-mean m³/s from run()
+
+    def _record_boundary_flux(self, qx: np.ndarray, qy: np.ndarray, dt: float) -> None:
+        if self.boundary == "open":
+            self.total_boundary_outflow += dt * boundary_outflow_rate(qx, qy, self.dx)
+            if self.cross_section is not None:
+                self.section_volume += dt * self.cross_section.discharge(qx, qy, self.dx)
 
     @abstractmethod
     def step(self, rain_input: np.ndarray) -> np.ndarray:
@@ -119,9 +137,13 @@ class BaseOverlandRouter(ABC):
         )
 
         self.h_over_time = []
+        self.section_discharge = []
         iterator = tqdm(forcing, desc=f"{self.name} routing", disable=not progress)
         for rain_frame in iterator:
+            previous_volume = self.section_volume
             self.h_over_time.append(self.step(rain_frame).copy())
+            if self.cross_section is not None:
+                self.section_discharge.append((self.section_volume - previous_volume) / self.dt)
         return np.asarray(self.h_over_time)
 
 
@@ -194,10 +216,7 @@ class _ManningWaveRouter(BaseOverlandRouter):
                 self.dx,
             )
             self.h += dt_sub * (rain - divergence(qx, qy, self.dx))
-            if self.boundary == "open":
-                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
-                    qx, qy, self.dx
-                )
+            self._record_boundary_flux(qx, qy, dt_sub)
             self.h = np.maximum(self.h, 0.0)
             remaining -= dt_sub
             substeps += 1
@@ -267,10 +286,7 @@ class ShallowWaterRouter(BaseOverlandRouter):
             )
             self.state -= dt_sub * divergence(flux_x, flux_y, self.dx)
             self.state[0] += dt_sub * rain
-            if self.boundary == "open":
-                self.total_boundary_outflow += dt_sub * boundary_outflow_rate(
-                    flux_x[0], flux_y[0], self.dx
-                )
+            self._record_boundary_flux(flux_x[0], flux_y[0], dt_sub)
 
             h, hu, hv = self.state
             h[:] = np.maximum(h, 0.0)
@@ -309,6 +325,8 @@ def create_router(
     router_name: str,
     dem: np.ndarray,
     config_path: str | Path,
+    *,
+    cross_section: BoundaryCrossSection | None = None,
 ) -> BaseOverlandRouter:
     """Construct a router by its concise configuration name."""
 
@@ -326,4 +344,4 @@ def create_router(
     except KeyError as exc:
         choices = ", ".join(sorted(router_types))
         raise ValueError(f"unknown router '{router_name}'; choose from {choices}") from exc
-    return router_type(dem, config_path)
+    return router_type(dem, config_path, cross_section=cross_section)
